@@ -1,12 +1,18 @@
 #!/bin/sh
 # Builds Bezel and wraps it in Bezel.app with an ad-hoc signature, for running on this Mac.
+# With BEZEL_BINARY set to an executable built elsewhere (the release workflow's universal
+# binary), that file goes into the app instead and nothing is built.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --locked --release -p bezel
+binary=${BEZEL_BINARY:-}
+if [ -z "$binary" ]; then
+  cargo build --locked --release -p bezel
+  binary=target/release/bezel
+fi
 app=target/release/Bezel.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # Replace the executable's inode so a running copy keeps the previous build.
-cp target/release/bezel "$app/Contents/MacOS/bezel.new"
+cp "$binary" "$app/Contents/MacOS/bezel.new"
 mv -f "$app/Contents/MacOS/bezel.new" "$app/Contents/MacOS/bezel"
 cp assets/Bezel.icns "$app/Contents/Resources/Bezel.icns"
 version=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"name":"bezel","version":"\([^"]*\)".*/\1/p')
