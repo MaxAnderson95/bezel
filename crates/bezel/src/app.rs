@@ -1432,6 +1432,8 @@ impl Bezel {
                         if !ops.is_empty() {
                             live.handle.input(Input::Keys(ops));
                         }
+                        // Only Windows changes on a forwarded key. Its next frame wakes Rune.
+                        tx.live_only();
                         true
                     }
                     KeyOutcome::Shortcut(shortcut) => self.shortcut(shortcut, tx),

@@ -126,14 +126,7 @@ fn section_el(
         .pb(8.0)
         .child(header);
     for connection in &section.connections {
-        column = column.child(connection_row(
-            s,
-            snapshot,
-            &connection.id,
-            &connection.name,
-            targets,
-            k,
-        ));
+        column = column.child(connection_row(s, &connection.id, &connection.name, targets, k));
     }
     match (&s.dragging, group) {
         (Some(d), Some(group)) if d.item == Dragged::Group(group.clone()) => {
@@ -143,7 +136,7 @@ fn section_el(
     }
 }
 
-fn connection_row(s: &Bezel, snapshot: &Snapshot, id: &ConnectionId, name: &str, targets: &DropTargets, k: &Kit) -> El {
+fn connection_row(s: &Bezel, id: &ConnectionId, name: &str, targets: &DropTargets, k: &Kit) -> El {
     let dot = s.dot(id);
     let (window, edit) = (id.clone(), id.clone());
     // Pointer only, as the kit's row close button: the list's arrows step through rows.
@@ -177,18 +170,21 @@ fn connection_row(s: &Bezel, snapshot: &Snapshot, id: &ConnectionId, name: &str,
         sidebar_row = sidebar_row.status(RowStatus::Other(el().size(7.0, 7.0).radius(3.5).fill(color)));
     }
     let (open, menu, drag) = (id.clone(), id.clone(), id.clone());
-    let groups: Vec<(GroupId, String)> = snapshot.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
-    let current = snapshot.connection(id).and_then(|c| c.group.clone());
     let targets = targets.clone();
     let built = sidebar_row
         // ⌥-click opens another Session of a Connection that is already open.
         .on_select(move |s: &mut Bezel, tx: &mut Tx| s.open(&open, Opening::Tab, tx.mods().alt))
         .build(k)
         .key(id.to_string())
-        .on_secondary_press(move |_: &mut Bezel, press: PointerPress, tx: &mut Tx| {
-            let (id, groups) = (menu.clone(), groups.clone());
+        .on_secondary_press(move |s: &mut Bezel, press: PointerPress, tx: &mut Tx| {
+            let Some(snapshot) = s.library.ready() else { return };
+            let Some(connection) = snapshot.connection(&menu) else {
+                return;
+            };
+            let id = menu.clone();
+            let groups: Vec<_> = snapshot.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect();
             tx.popup_menu(
-                connection_menu(&groups, current.as_ref()),
+                connection_menu(&groups, connection.group.as_ref()),
                 press,
                 move |s: &mut Bezel, picked, _| on_connection_menu(s, id, &groups, picked),
             );

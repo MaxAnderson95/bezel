@@ -166,12 +166,12 @@ impl Bezel {
     /// Names a Session window after its Session.
     pub(crate) fn title_window(&mut self, tx: &mut Tx) {
         let Window::Session(id) = self.here.window else { return };
-        let Some(name) = self.session(id).map(|s| s.to.name.clone()) else {
+        let Some(session) = self.session(id) else {
             return;
         };
-        if self.here.title != name {
-            tx.set_title(name.clone());
-            self.here.title = name;
+        if self.here.title != session.to.name {
+            self.here.title = session.to.name.clone();
+            tx.set_title(self.here.title.clone());
         }
     }
 

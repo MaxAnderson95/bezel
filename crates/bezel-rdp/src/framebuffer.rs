@@ -1,25 +1,17 @@
-//! The remote desktop as RGBA the app draws. Dirty regions are converted into a back buffer;
-//! publishing copies it into a recycled buffer handed to `Pixels`, which uploads only on the
-//! next frame of a window showing it.
+//! The remote desktop as RGBA the app draws. Publish the back buffer itself. The next partial
+//! update repairs the recycled buffer; a full update can overwrite it directly.
 
+use ironrdp_pdu::geometry::{InclusiveRectangle as Region, Rectangle};
 use rune_image::Pixels;
 
 pub(crate) struct Framebuffer {
     pixels: Pixels,
     back: Vec<u8>,
-    spare: Vec<u8>,
     width: u16,
     height: u16,
-    dirty: bool,
-}
-
-/// Where a changed region starts and how wide it is, in desktop pixels; its rows follow from
-/// the pixels given with it. `right` is inclusive, as IronRDP reports it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Region {
-    pub left: u16,
-    pub top: u16,
-    pub right: u16,
+    dirty: Option<Region>,
+    /// Where the recycled back buffer lags the published frame.
+    stale: Option<Region>,
 }
 
 impl Framebuffer {
@@ -27,10 +19,10 @@ impl Framebuffer {
         Self {
             pixels,
             back: Vec::new(),
-            spare: Vec::new(),
             width: 0,
             height: 0,
-            dirty: false,
+            dirty: None,
+            stale: None,
         }
     }
 
@@ -38,14 +30,39 @@ impl Framebuffer {
     /// desktop. Returns true when the desktop changed size.
     pub fn apply(&mut self, width: u16, height: u16, region: Region, packed: &[u32]) -> bool {
         let resized = (width, height) != (self.width, self.height);
+        let len = usize::from(width) * usize::from(height) * 4;
+        let stale = self.stale.take();
         if resized {
             self.width = width;
             self.height = height;
             self.back.clear();
-            self.back.resize(usize::from(width) * usize::from(height) * 4, 0);
+            self.back.resize(len, 0);
+            self.dirty = Some(Region {
+                left: 0,
+                top: 0,
+                right: width - 1,
+                bottom: height - 1,
+            });
+        } else if let Some(stale) = stale {
+            if packed.len() == len / 4 {
+                self.back.resize(len, 0);
+            } else {
+                self.pixels.with_rgba(|_, _, front| {
+                    if self.back.len() == len {
+                        repair(&mut self.back, front, width, &stale);
+                    } else {
+                        // Rune can return an empty buffer while a renderer still holds a frame.
+                        self.back.clear();
+                        self.back.extend_from_slice(front);
+                    }
+                });
+            }
         }
-        blit(&mut self.back, width, region, packed);
-        self.dirty = true;
+        blit(&mut self.back, width, &region, packed);
+        self.dirty = Some(match &self.dirty {
+            Some(dirty) => dirty.union(&region),
+            None => region,
+        });
         resized
     }
 
@@ -54,21 +71,35 @@ impl Framebuffer {
     }
 
     pub fn publish(&mut self) {
-        if !self.dirty {
-            return;
-        }
-        self.dirty = false;
-        let mut next = std::mem::take(&mut self.spare);
-        next.clear();
-        next.extend_from_slice(&self.back);
-        self.spare = self.pixels.replace(self.width.into(), self.height.into(), next);
+        let Some(dirty) = self.dirty.take() else { return };
+        self.back = self
+            .pixels
+            .replace(self.width.into(), self.height.into(), std::mem::take(&mut self.back));
+        self.stale = Some(dirty);
     }
 }
 
-fn blit(back: &mut [u8], width: u16, region: Region, packed: &[u32]) {
-    let row_pixels = usize::from(region.right - region.left) + 1;
+fn repair(back: &mut [u8], front: &[u8], width: u16, region: &Region) {
+    let stride = usize::from(width) * 4;
+    let rows = usize::from(region.top) * stride..(usize::from(region.bottom) + 1) * stride;
+    if region.width() == width {
+        back[rows.clone()].copy_from_slice(&front[rows]);
+    } else {
+        let columns = usize::from(region.left) * 4..(usize::from(region.right) + 1) * 4;
+        for (dst, src) in back[rows.clone()]
+            .chunks_exact_mut(stride)
+            .zip(front[rows].chunks_exact(stride))
+        {
+            dst[columns.clone()].copy_from_slice(&src[columns.clone()]);
+        }
+    }
+}
+
+fn blit(back: &mut [u8], width: u16, region: &Region, packed: &[u32]) {
+    let row_pixels = usize::from(region.width());
+    let first = (usize::from(region.top) * usize::from(width) + usize::from(region.left)) * 4;
     for (row, source) in packed.chunks_exact(row_pixels).enumerate() {
-        let start = ((usize::from(region.top) + row) * usize::from(width) + usize::from(region.left)) * 4;
+        let start = first + row * usize::from(width) * 4;
         let target = &mut back[start..start + row_pixels * 4];
         for (rgba, pixel) in target.as_chunks_mut::<4>().0.iter_mut().zip(source) {
             let [b, g, r, _] = pixel.to_le_bytes();
@@ -91,7 +122,8 @@ mod tests {
             Region {
                 left: 0,
                 top: 0,
-                right: 2
+                right: 2,
+                bottom: 1
             },
             &[0; 6]
         ));
@@ -101,7 +133,8 @@ mod tests {
             Region {
                 left: 1,
                 top: 1,
-                right: 2
+                right: 2,
+                bottom: 1
             },
             &[0x112233, 0x445566]
         ));
@@ -123,6 +156,7 @@ mod tests {
                 left: 0,
                 top: 0,
                 right: 0,
+                bottom: 0,
             },
             &[0xFF0000],
         );
@@ -134,11 +168,106 @@ mod tests {
                 left: 1,
                 top: 0,
                 right: 1,
+                bottom: 0,
             },
             &[0x00FF00],
         );
         fb.publish();
         assert_eq!(pixels.to_rgba().unwrap().2, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn disjoint_updates_in_one_batch_survive_recycling() {
+        let pixels = Pixels::new();
+        let mut fb = Framebuffer::new(pixels.clone());
+        let region = |left, top, right, bottom| Region {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        fb.apply(5, 4, region(0, 0, 4, 3), &[0; 20]);
+        fb.publish();
+        fb.apply(5, 4, region(1, 2, 1, 3), &[0xFF0000; 2]);
+        fb.apply(5, 4, region(3, 0, 3, 1), &[0x00FF00; 2]);
+        fb.publish();
+        fb.apply(5, 4, region(0, 0, 0, 0), &[0x0000FF]);
+        fb.publish();
+        let rgba = pixels.to_rgba().unwrap().2;
+        for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+            let expected = match (i % 5, i / 5) {
+                (0, 0) => [0, 0, 255, 255],
+                (1, 2 | 3) => [255, 0, 0, 255],
+                (3, 0 | 1) => [0, 255, 0, 255],
+                _ => [0, 0, 0, 255],
+            };
+            assert_eq!(*px, expected);
+        }
+    }
+
+    #[test]
+    fn a_reader_can_hold_an_old_frame_across_recycling_and_resize() {
+        let pixels = Pixels::new();
+        let mut fb = Framebuffer::new(pixels.clone());
+        let one = Region {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        fb.apply(
+            2,
+            2,
+            Region {
+                right: 1,
+                bottom: 1,
+                ..one
+            },
+            &[0xFFFFFF; 4],
+        );
+        fb.publish();
+        pixels
+            .with_rgba(|_, _, old| {
+                fb.apply(2, 2, one.clone(), &[0]);
+                fb.publish();
+                fb.apply(
+                    2,
+                    2,
+                    Region {
+                        left: 1,
+                        right: 1,
+                        top: 1,
+                        bottom: 1,
+                    },
+                    &[0],
+                );
+                fb.publish();
+                assert_eq!(old, &[255; 16]);
+                assert_eq!(
+                    pixels.to_rgba().unwrap().2,
+                    [0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255]
+                );
+            })
+            .unwrap();
+        // Same byte length as the old frame, different stride. Untouched pixels must clear
+        // in both buffers, including after the first partial update at the new size.
+        fb.apply(4, 1, one.clone(), &[0xFF0000]);
+        fb.publish();
+        fb.apply(
+            4,
+            1,
+            Region {
+                left: 3,
+                right: 3,
+                ..one
+            },
+            &[0x0000FF],
+        );
+        fb.publish();
+        assert_eq!(
+            pixels.to_rgba().unwrap().2,
+            [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]
+        );
     }
 
     #[test]
@@ -152,6 +281,7 @@ mod tests {
                 left: 0,
                 top: 0,
                 right: 0,
+                bottom: 0,
             },
             &[0xFFFFFF],
         );
@@ -161,7 +291,8 @@ mod tests {
             Region {
                 left: 1,
                 top: 0,
-                right: 1
+                right: 1,
+                bottom: 0
             },
             &[0x0000FF]
         ));

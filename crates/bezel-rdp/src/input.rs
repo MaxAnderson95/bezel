@@ -23,8 +23,8 @@ pub(crate) struct Wheel {
 }
 
 impl Wheel {
-    pub fn rotations(&mut self, dx: f32, dy: f32) -> Vec<Operation> {
-        let mut ops = Vec::new();
+    pub fn rotations(&mut self, dx: f32, dy: f32) -> SmallVec<[Operation; 2]> {
+        let mut ops = SmallVec::new();
         // Windows scrolls right for a positive horizontal rotation, which moves content left.
         for (rest, delta, is_vertical) in [(&mut self.y, dy, true), (&mut self.x, -dx, false)] {
             if !delta.is_finite() {

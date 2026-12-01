@@ -241,7 +241,7 @@ impl Snapshot {
             });
         }
         for section in &mut sections {
-            section.connections.sort_by_key(|c| alphabetical(c));
+            section.connections.sort_by_cached_key(|c| alphabetical(c));
         }
         sections
     }
@@ -253,7 +253,7 @@ impl Snapshot {
             .iter()
             .filter(|c| c.credential.as_ref() == Some(credential))
             .collect();
-        connections.sort_by_key(|c| alphabetical(c));
+        connections.sort_by_cached_key(|c| alphabetical(c));
         connections
     }
 }

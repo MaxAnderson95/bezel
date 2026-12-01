@@ -107,7 +107,7 @@ pub fn rows(query: &str, sessions: &[Session], library: Option<&Snapshot>) -> Ve
     let mut saved: Vec<_> = library
         .map(|l| l.connections.iter().filter(|c| hit(&[&c.name, &c.host])).collect())
         .unwrap_or_default();
-    saved.sort_by_key(|c| c.name.to_lowercase());
+    saved.sort_by_cached_key(|c| c.name.to_lowercase());
     for connection in &saved {
         let credential = library
             .and_then(|l| l.credential_of(connection))

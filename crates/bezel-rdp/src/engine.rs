@@ -15,6 +15,7 @@
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bezel_core::trust::{Certificate, CertificateError, Decision, Question, SessionTrust};
@@ -32,7 +33,7 @@ use tracing::{debug, info, warn};
 use crate::audio;
 use crate::clipboard::Clipboard;
 use crate::failure::{self, Ended, Failure};
-use crate::framebuffer::{Framebuffer, Region};
+use crate::framebuffer::Framebuffer;
 use crate::input::{self, Outbox, Wheel};
 use crate::retina::Desktop;
 use crate::{Answer, Auth, CertificateRequest, Command, Event, Input, Pointer, PointerShape, State, Target, View};
@@ -238,8 +239,8 @@ impl Engine {
                 () = sleep_until(attempt.dropped.map(|at| at + RECONNECT_FOR)) => {
                     // A reconnect that finished as time ran out has its event waiting, and
                     // `select!` may have picked this branch over it.
-                    if let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, receiver.recv()).await
-                        && let Some(outcome) = self.on_events(attempt, receiver, event).await
+                    if let Poll::Ready(Some(event)) = ready_event(receiver)
+                        && let Some(outcome) = self.on_events(attempt, receiver, event)
                     {
                         return outcome;
                     }
@@ -254,7 +255,7 @@ impl Engine {
                 }
                 event = receiver.recv() => {
                     let Some(event) = event else { return self.closed() };
-                    if let Some(outcome) = self.on_events(attempt, receiver, event).await {
+                    if let Some(outcome) = self.on_events(attempt, receiver, event) {
                         return outcome;
                     }
                 }
@@ -265,10 +266,9 @@ impl Engine {
                         attempt.resize_at = Some(Instant::now() + RESIZE_DEBOUNCE);
                     }
                     Some(Command::Input(input)) if attempt.connected => {
-                        let ops = self.operations(attempt, input);
-                        attempt.send(ops);
+                        self.send_input(attempt, input);
                     }
-                    Some(Command::CtrlAltDel) if attempt.connected => attempt.send(input::CTRL_ALT_DEL.into_iter().map(input::key).collect()),
+                    Some(Command::CtrlAltDel) if attempt.connected => attempt.send(input::CTRL_ALT_DEL.into_iter().map(input::key)),
                     Some(command) => self.keep(command),
                 },
                 () = resize => {
@@ -280,8 +280,8 @@ impl Engine {
     }
 
     /// Handles `first` and every event already waiting behind it before publishing, so a burst
-    /// of updates costs one copy into the framebuffer the app draws.
-    async fn on_events(
+    /// of updates publishes one frame.
+    fn on_events(
         &mut self,
         attempt: &mut Attempt,
         receiver: &mut OutputEventReceiver,
@@ -292,10 +292,10 @@ impl Engine {
             if let Some(outcome) = self.on_event(attempt, next) {
                 return Some(outcome);
             }
-            match tokio::time::timeout(Duration::ZERO, receiver.recv()).await {
-                Ok(Some(event)) => next = event,
-                Ok(None) => return Some(self.closed()),
-                Err(_) => break,
+            match ready_event(receiver) {
+                Poll::Ready(Some(event)) => next = event,
+                Poll::Ready(None) => return Some(self.closed()),
+                Poll::Pending => break,
             }
         }
         self.framebuffer.publish();
@@ -326,11 +326,6 @@ impl Engine {
             }
             RdpOutputEvent::DesktopUpdate(update) => {
                 let (buffer, width, height, region) = update.into_parts();
-                let region = Region {
-                    left: region.left,
-                    top: region.top,
-                    right: region.right,
-                };
                 if self.framebuffer.apply(width.get(), height.get(), region, &buffer) {
                     debug!(width = width.get(), height = height.get(), "desktop size");
                     self.connected(attempt, width.get(), height.get());
@@ -454,26 +449,32 @@ impl Engine {
         }
     }
 
-    fn operations(&self, attempt: &mut Attempt, input: Input) -> Vec<Operation> {
+    fn send_input(&self, attempt: &mut Attempt, input: Input) {
         match input {
             Input::PointerMove { x, y } => {
                 let (width, height) = self.framebuffer.size();
                 let at = |fraction: f32, side: u16| {
                     (fraction * f32::from(side)).clamp(0.0, f32::from(side.saturating_sub(1))) as u16
                 };
-                vec![Operation::MouseMove(MousePosition {
+                attempt.send([Operation::MouseMove(MousePosition {
                     x: at(x, width),
                     y: at(y, height),
-                })]
+                })])
             }
-            Input::Button { button, pressed: true } => vec![Operation::MouseButtonPressed(input::button(button))],
-            Input::Button { button, pressed: false } => vec![Operation::MouseButtonReleased(input::button(button))],
-            Input::Wheel { dx, dy } => attempt.wheel.rotations(dx, dy),
-            Input::Keys(ops) => ops.into_iter().map(input::key).collect(),
+            Input::Button { button, pressed: true } => {
+                attempt.send([Operation::MouseButtonPressed(input::button(button))])
+            }
+            Input::Button { button, pressed: false } => {
+                attempt.send([Operation::MouseButtonReleased(input::button(button))])
+            }
+            Input::Wheel { dx, dy } => {
+                let ops = attempt.wheel.rotations(dx, dy);
+                attempt.send(ops);
+            }
+            Input::Keys(ops) => attempt.send(ops.into_iter().map(input::key)),
             Input::ReleaseAll => {
                 attempt.outbox.push(attempt.database.release_all());
                 attempt.flush();
-                Vec::new()
             }
         }
     }
@@ -571,9 +572,10 @@ impl Attempt {
         self.requested = self.configured;
     }
 
-    fn send(&mut self, ops: Vec<Operation>) {
-        if !ops.is_empty() {
-            self.outbox.push(self.database.apply(ops));
+    fn send(&mut self, ops: impl IntoIterator<Item = Operation>) {
+        let batch = self.database.apply(ops);
+        if !batch.is_empty() {
+            self.outbox.push(batch);
             self.flush();
         }
     }
@@ -612,6 +614,12 @@ impl Attempt {
             }
         }
     }
+}
+
+/// IronRDP exposes only async `recv`. Poll it once: a zero-duration Tokio timer can still
+/// sleep until the next tick, delaying both the frame and the input sharing this loop.
+fn ready_event(receiver: &mut OutputEventReceiver) -> Poll<Option<RdpOutputEvent>> {
+    std::pin::pin!(receiver.recv()).poll(&mut Context::from_waker(Waker::noop()))
 }
 
 /// Sleeps until `at`, or forever when there is nothing to wait for.
@@ -718,5 +726,19 @@ mod tests {
             outcome,
             Outcome::Ended(Event::State(State::Disconnected(ended))) if ended.message.ends_with("did not come back")
         ));
+    }
+
+    #[tokio::test]
+    async fn an_output_burst_finishes_without_waiting_for_another_event() {
+        let (mut engine, _commands) = engine();
+        let (mut attempt, _queue) = dropped_at_the_deadline(&engine);
+        let (sender, mut receiver) = output_channel(4);
+        sender.try_send(RdpOutputEvent::AutoReconnected).unwrap();
+        assert!(
+            engine
+                .on_events(&mut attempt, &mut receiver, RdpOutputEvent::PointerDefault)
+                .is_none()
+        );
+        assert!(attempt.connected);
     }
 }
