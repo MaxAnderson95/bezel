@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Bezel and wraps it in Bezel.app with an ad-hoc signature, for running on this Mac.
-# With BEZEL_BINARY set to an executable built elsewhere (the release workflow's universal
-# binary), that file goes into the app instead and nothing is built.
+# With BEZEL_BINARY set to an executable built elsewhere (the release workflow's Apple silicon
+# build), that file goes into the app instead and nothing is built.
 set -eu
 cd "$(dirname "$0")/.."
 binary=${BEZEL_BINARY:-}

@@ -1,4 +1,4 @@
-# Builds Bezel.app for macOS (universal: Apple silicon and Intel) and bezel.exe for Windows, and
+# Builds Bezel.app for macOS (Apple silicon only; no Intel build) and bezel.exe for Windows, and
 # publishes them as a GitHub Release.
 #
 # To cut a release:
@@ -18,8 +18,10 @@ on:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
-# No build cache: release artifacts are built clean, so a poisoned cache cannot reach them, and
-# each tag's cache scope is new anyway.
+# Build cache: rust-cache keeps the cargo registry, git checkouts and target per build target, apart
+# from ci.yaml's native builds. Only runs on main (a dry run started on main) save caches; tag
+# runs restore main's caches and never save, so a branch or tag cannot seed what a release builds
+# from.
 
 permissions: {}
 
@@ -110,24 +112,20 @@ jobs:
       - name: Install toolchain
         run: |
           rustup toolchain install
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
+
+      # save-if lets only main write these caches; tag runs only restore main's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
+        with:
+          key: aarch64-apple-darwin
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build for Apple silicon
         run: cargo build --locked --release -p bezel --target aarch64-apple-darwin
 
-      - name: Build for Intel
-        run: cargo build --locked --release -p bezel --target x86_64-apple-darwin
-
-      - name: Make a universal binary
-        run: |
-          mkdir -p target/universal
-          lipo -create -output target/universal/bezel \
-            target/aarch64-apple-darwin/release/bezel \
-            target/x86_64-apple-darwin/release/bezel
-
       - name: Bundle Bezel.app
         env:
-          BEZEL_BINARY: target/universal/bezel
+          BEZEL_BINARY: target/aarch64-apple-darwin/release/bezel
         run: scripts/bundle.sh
 
       - name: Verify Bezel.app
@@ -137,12 +135,10 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           archs=$(lipo -archs "$app/Contents/MacOS/bezel")
           echo "Architectures: $archs"
-          for arch in x86_64 arm64; do
-            case " $archs " in
-              *" $arch "*) ;;
-              *) echo "::error::Bezel.app is missing $arch."; exit 1 ;;
-            esac
-          done
+          if [ "$archs" != "arm64" ]; then
+            echo "::error::Bezel.app's executable is '$archs', not arm64 alone."
+            exit 1
+          fi
           plist_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
           echo "Info.plist version: $plist_version"
           if [ "$plist_version" != "$VERSION" ]; then
@@ -151,12 +147,12 @@ jobs:
           fi
 
       - name: Zip Bezel.app
-        run: ditto -c -k --keepParent target/release/Bezel.app "Bezel-$TAG-macos.zip"
+        run: ditto -c -k --keepParent target/release/Bezel.app "Bezel-$TAG-macos-arm64.zip"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bezel-macos
-          path: Bezel-${{ needs.prepare.outputs.tag }}-macos.zip
+          name: bezel-macos-arm64
+          path: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.zip
           if-no-files-found: error
 
   windows:
@@ -181,6 +177,12 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add x86_64-pc-windows-msvc
+
+      # save-if lets only main write these caches; tag runs only restore main's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
+        with:
+          key: x86_64-pc-windows-msvc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: cargo build --locked --release -p bezel --target x86_64-pc-windows-msvc
