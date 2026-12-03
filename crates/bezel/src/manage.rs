@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use bezel_core::address::Address;
 use bezel_core::library::{
-    Change, Connection, ConnectionId, Credential, CredentialId, Group, GroupId, Setting, Settings,
+    Change, Connection, ConnectionId, Credential, CredentialId, Group, GroupId, Setting, Settings, SidebarSort,
 };
 use bezel_core::secrets::Secret;
 use bezel_core::trust::Fingerprint;
@@ -110,6 +110,7 @@ pub struct Dragging {
     pub item: Dragged,
     pub dx: f32,
     pub dy: f32,
+    pub target: Option<SidebarDrop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,9 +119,85 @@ pub enum Dragged {
     Group(GroupId),
 }
 
-/// Where a drop can land: the sidebar section's element key and its Group (`None` for
-/// Ungrouped).
-pub type DropTargets = Rc<Vec<(String, Option<GroupId>)>>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SidebarDrop {
+    Connection {
+        group: Option<GroupId>,
+        before: Option<ConnectionId>,
+    },
+    Group {
+        before: Option<GroupId>,
+    },
+}
+
+pub struct DropSection {
+    pub group: Option<GroupId>,
+    pub rect: [f32; 4],
+    pub connections: Vec<(ConnectionId, [f32; 4])>,
+}
+
+pub struct SidebarTargets {
+    pub viewport: Option<[f32; 4]>,
+    pub list: Option<[f32; 4]>,
+    pub sections: Vec<DropSection>,
+}
+
+pub type DropTargets = Rc<SidebarTargets>;
+
+impl SidebarTargets {
+    fn scroll(&self, [x, y]: [f32; 2], tx: &mut Tx) {
+        let (Some([vx, vy, width, height]), Some([_, top, _, content_height])) = (self.viewport, self.list) else {
+            return;
+        };
+        if x < vx || x >= vx + width || y < vy || y >= vy + height {
+            return;
+        }
+        let step = if y < vy + 24.0 {
+            -8.0
+        } else if y > vy + height - 24.0 {
+            8.0
+        } else {
+            return;
+        };
+        let offset = (vy - top).max(0.0);
+        let next = (offset + step).clamp(0.0, (content_height - height).max(0.0));
+        if next != offset {
+            tx.scroll_to_instant("sidebar-scroll", 0.0, next);
+            tx.drag_repeat_after(std::time::Duration::from_micros(16_667));
+        }
+    }
+
+    fn target(&self, item: &Dragged, [x, y]: [f32; 2]) -> Option<SidebarDrop> {
+        let contains = |[rx, ry, w, h]: [f32; 4]| x >= rx && x < rx + w && y >= ry && y < ry + h;
+        if !self.viewport.is_some_and(contains) {
+            return None;
+        }
+        let section = self
+            .sections
+            .iter()
+            .find(|s| contains(s.rect))
+            .or_else(|| self.sections.last().filter(|s| y >= s.rect[1] + s.rect[3]))?;
+        Some(match item {
+            Dragged::Connection(id) => SidebarDrop::Connection {
+                group: section.group.clone(),
+                before: section
+                    .connections
+                    .iter()
+                    .find(|(other, [_, ry, _, h])| other != id && y < ry + h / 2.0)
+                    .map(|(id, _)| id.clone()),
+            },
+            Dragged::Group(id) => {
+                let before = self
+                    .sections
+                    .iter()
+                    .filter(|s| s.group.as_ref().is_some_and(|g| g != id))
+                    .find(|s| y < s.rect[1] + s.rect[3] / 2.0)
+                    .and_then(|s| s.group.clone());
+                SidebarDrop::Group { before }
+            }
+        })
+    }
+}
 
 /// Points the pointer travels before a press becomes a drag.
 const SLOP: f32 = 4.0;
@@ -314,6 +391,16 @@ impl Bezel {
         if current.is_some_and(|current| *current != group) {
             self.apply(Change::MoveConnection { connection, group });
         }
+    }
+
+    pub fn toggle_sidebar_sort(&mut self) {
+        let Some(snapshot) = self.library.ready() else { return };
+        let sort = match snapshot.settings.sidebar_sort {
+            SidebarSort::Alphabetical => SidebarSort::Custom,
+            SidebarSort::Custom => SidebarSort::Alphabetical,
+        };
+        self.dragging = None;
+        self.apply(Change::Setting(Setting::SidebarSort(sort)));
     }
 
     pub fn new_group(&mut self) {
@@ -651,14 +738,15 @@ impl Bezel {
         }
     }
 
-    /// A sidebar row or Group header dragged: it follows the pointer, and a drop on a section
-    /// moves the Connection into that Group, or the Group to that place.
+    /// Uses layout positions, rather than the lifted row's visual offset, to pick a drop.
     pub fn drag(&mut self, item: Dragged, d: &Drag, targets: &DropTargets, tx: &mut Tx) {
         match d.phase {
             Phase::Down => self.dragging = None,
             Phase::Move => {
                 if self.dragging.is_some() || d.dx.abs().max(d.dy.abs()) >= SLOP {
+                    targets.scroll(d.window_point(), tx);
                     self.dragging = Some(Dragging {
+                        target: targets.target(&item, d.window_point()),
                         item,
                         dx: d.dx,
                         dy: d.dy,
@@ -670,38 +758,33 @@ impl Bezel {
                 if !dropped || d.cancelled() {
                     return;
                 }
-                let [x, y] = d.window_point();
-                for (key, group) in targets.iter() {
-                    let (item, group) = (item.clone(), group.clone());
-                    tx.read_layout(key.clone(), move |s: &mut Bezel, rect, _| {
-                        if rect.is_some_and(|[rx, ry, w, h]| x >= rx && x < rx + w && y >= ry && y < ry + h) {
-                            s.drop_on(item, group);
-                        }
-                    });
+                if let Some(target) = targets.target(&item, d.window_point()) {
+                    self.drop_on(item, target);
                 }
             }
         }
     }
 
-    fn drop_on(&mut self, item: Dragged, group: Option<GroupId>) {
-        match item {
-            Dragged::Connection(connection) => self.move_connection(connection, group),
-            Dragged::Group(id) => {
-                let Some(groups) = self.library.ready().map(|s| &s.groups) else {
-                    return;
-                };
-                let Some(from) = groups.iter().position(|g| g.id == id) else {
-                    return;
-                };
-                // Ungrouped sits below every Group, so a drop there makes the Group last.
-                let to = match group {
-                    Some(target) => groups.iter().position(|g| g.id == target),
-                    None => groups.len().checked_sub(1),
-                };
-                if let Some(to) = to {
-                    self.move_group_to(&id, from, to);
-                }
+    fn drop_on(&mut self, item: Dragged, target: SidebarDrop) {
+        let custom = self
+            .library
+            .ready()
+            .is_some_and(|s| s.settings.sidebar_sort == SidebarSort::Custom);
+        match (item, target) {
+            (Dragged::Connection(connection), SidebarDrop::Connection { group, before }) if custom => {
+                self.apply(Change::PositionConnection {
+                    connection,
+                    group,
+                    before,
+                });
             }
+            (Dragged::Connection(connection), SidebarDrop::Connection { group, .. }) => {
+                self.move_connection(connection, group);
+            }
+            (Dragged::Group(group), SidebarDrop::Group { before }) if custom => {
+                self.apply(Change::MoveGroup { group, before });
+            }
+            _ => {}
         }
     }
 }

@@ -21,8 +21,8 @@ File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitor
 
 One Main window, laid out like OpenCode Desktop: a deep-background sidebar on the left and a raised, rounded content panel on the right with a row of Tabs above it. The remote desktop sits inside the panel with a thin inset, which is the "bezel".
 
-- **Sidebar.** A search field at the top ("Connect or search", shows ⌘K) opens the command palette. Below it, Groups in the order Max set, each listing its Connections alphabetically; Connections without a Group appear last under "Ungrouped". A Connection with an open Session shows a status dot (green connected, amber connecting or reconnecting). Hovering a row shows two actions: open in a Session window, and edit. The foot has Credentials, Certificates, Settings and a + button (New connection, New group). A toggle next to the traffic lights hides the sidebar (⌃⌘S).
-- **Tabs.** One per Session: status dot, Connection name (or host for a New host), close button. The row ends with +, which opens the palette. Actions for the current Session sit at the right of the row: Send Ctrl+Alt+Del, Move to new window, Full screen, and a … menu (Mute, Disconnect, Save as Connection for a New host, Copy details). Sign out of Windows joins it once IronRDP can sign out; the pinned revision has no way to.
+- **Sidebar.** A search field at the top ("Connect or search", shows ⌘K) opens the command palette. Below it, a "Sort: Alphabetical" / "Sort: Custom" button switches the order of Groups and their Connections. Alphabetical sorts names without regard to case; Custom uses the saved drag order. Switching modes preserves the custom order, and both the selected mode and custom order survive relaunch. Connections without a Group appear last under "Ungrouped". A Connection with an open Session shows a status dot (green connected, amber connecting or reconnecting). Hovering a row shows two actions: open in a Session window, and edit. The foot has Credentials, Certificates, Settings and a + button (New connection, New group). A toggle next to the traffic lights hides the sidebar (⌃⌘S).
+- **Tabs.** One per Session: status dot, Connection name (or host for a New host), close button. Drag along the row to reorder; drag out of the row and release to open a Session window, including the only Tab. Escape cancels a drag. The row ends with +, which opens the palette. Actions for the current Session sit at the right of the row: Send Ctrl+Alt+Del, Move to new window, Full screen, and a … menu (Mute, Disconnect, Save as Connection for a New host, Copy details). Sign out of Windows joins it once IronRDP can sign out; the pinned revision has no way to.
 - **Status line.** A slim line at the top of the panel: host (mono), username, the live remote size with "Retina", and "Trusted" with a shield when the certificate chain or a Trusted certificate was accepted.
 - **Empty panel.** With no Tab open, including first run, the panel shows the palette's search field inline, with "Type a host name to connect". On first run it also shows an "Add connection" button, and the sidebar reads "No connections yet".
 - Closing the Main window hides it; its Sessions keep running. Clicking the Dock icon or pressing ⌘K shows it again. Launching Bezel opens the Main window with no Tabs.
@@ -80,7 +80,7 @@ A sheet with a searchable list on the left (name, username in mono, count of Con
 
 - New connection and Edit open a sheet with Name (defaults to the first label of the host, for example `dc01`), Host (host name or IP, optional `:port`, default 3389), Credential (a saved Credential or "Ask each time") and Group (optional).
 - Right-clicking a Connection: Open, Open in new window, Edit…, Duplicate, Move to group, Delete… (confirms). Right-clicking a Group: Rename, Delete… (its Connections move to Ungrouped).
-- Connections drag between Groups; Groups drag to reorder. Groups do not nest.
+- Connections drag between Groups. In Custom sort mode, Connections also drag to any position within a Group and Groups drag to reorder; a line marks the insertion point. Groups do not nest.
 
 ### Display
 
@@ -116,7 +116,7 @@ Bezel writes a rotating log to `~/Library/Logs/Bezel`. Passwords and other secre
 
 ## Data
 
-One TOML file, `~/Library/Application Support/Bezel/bezel.toml`, written atomically (write to a temporary file, then rename). Passwords live only in the Keychain, one item per Credential with service `io.github.maxanderson95.bezel.<credential id>` and account `<credential id>` ([ADR 0002](adr/0002-toml-file-and-keychain-storage.md)); `rune::Credentials` keeps one item per service. IDs are random and stable, so renaming never orphans a Keychain item. Array order is display order for Groups.
+One TOML file, `~/Library/Application Support/Bezel/bezel.toml`, written atomically (write to a temporary file, then rename). Passwords live only in the Keychain, one item per Credential with service `io.github.maxanderson95.bezel.<credential id>` and account `<credential id>` ([ADR 0002](adr/0002-toml-file-and-keychain-storage.md)); `rune::Credentials` keeps one item per service. IDs are random and stable, so renaming never orphans a Keychain item. Array order holds the custom order for Groups and Connections; filtering Connections by Group preserves their relative array order. Alphabetical display does not rewrite either array.
 
 ```toml
 version = 1
@@ -125,6 +125,7 @@ version = 1
 appearance = "system"          # system | light | dark
 command_key = "mac-shortcuts"  # mac-shortcuts | windows-key
 remember_certificates = false
+sidebar_sort = "alphabetical"  # alphabetical | custom; defaults to alphabetical when absent
 
 [[groups]]
 id = "g_7k2m"

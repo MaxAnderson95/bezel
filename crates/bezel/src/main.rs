@@ -17,7 +17,7 @@ mod windows;
 
 use app::Bezel;
 use bezel_core::keys::Shortcut;
-use rune::{AppSpec, MenuItem, Tx};
+use rune::{AppSpec, Chrome, MenuItem, Tx};
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -47,6 +47,11 @@ fn main() {
     platform::quiet_system_edit_items();
     let (home, husk, main_window) = windows::home();
     let mut app = rune::App::new(spec)
+        // AppKit's native title-bar drag must not take gestures meant for the Tabs.
+        .chrome(Chrome {
+            drag_regions: true,
+            ..Chrome::DEFAULT
+        })
         .init(move || husk)
         .keep_running()
         .turn_scope(windows::enter, windows::leave)

@@ -563,7 +563,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bezel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bezel-core",
  "bezel-rdp",
@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "bezel-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "bezel-rdp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bezel-core",

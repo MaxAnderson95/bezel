@@ -87,7 +87,7 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
     } else {
         let mut body = row().w_full().grow(1.0).min_h(0.0);
         if s.sidebar {
-            body = body.child(sidebar::sidebar(s, k));
+            body = body.child(sidebar::sidebar(s, k, cx));
         }
         body = body.child(
             col()

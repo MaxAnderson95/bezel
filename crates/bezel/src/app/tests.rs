@@ -316,6 +316,57 @@ fn tabs_reorder_and_step_with_the_keyboard() {
 }
 
 #[test]
+fn dragging_tabs_reorders_and_tears_out_without_reconnecting() {
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let a = live_tab(&mut bezel, "n_dc01", None, 701);
+    let b = live_tab(&mut bezel, "n_dc02", None, 702);
+    let c = live_tab(&mut bezel, "n_lab", None, 703);
+    let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    drag(&mut rt, &format!("t-{c}"), &format!("t-{a}"));
+    assert_eq!(rt.state.tabs().map(|s| s.id).collect::<Vec<_>>(), vec![c, a, b]);
+    drag(&mut rt, &format!("t-{c}"), "section-g_infra/section-header");
+    assert!(!rt.state.session(c).unwrap().place.is_tab());
+    assert_eq!(engine(&rt.state, c), 703);
+}
+
+#[test]
+fn a_lone_tab_tears_out_and_escape_cancels_tab_drags() {
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let a = live_tab(&mut bezel, "n_dc01", None, 701);
+    let b = live_tab(&mut bezel, "n_dc02", None, 702);
+    let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
+    for destination in [format!("t-{b}"), "section-g_infra/section-header".into()] {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = rt.find(&format!("t-{a}")).unwrap();
+        let (dx, dy) = rt.find(&destination).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_move(dx, dy);
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.pointer_up(dx, dy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.tabs().map(|s| s.id).collect::<Vec<_>>(), [a, b]);
+    }
+    rt.state.close(b);
+    rt.invalidate();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    drag(&mut rt, &format!("t-{a}"), "section-g_infra/section-header");
+    assert!(!rt.state.session(a).unwrap().place.is_tab());
+    assert_eq!(engine(&rt.state, a), 701);
+    assert!(rt.state.tabs().next().is_none());
+}
+
+#[test]
 fn quitting_with_sessions_open_asks_first() {
     let Fixture { mut bezel, _alive, .. } = fixture();
     let mut rt = Runtime::new(Bezel::new(), crate::view::view, (800.0, 600.0), Env::new(false, 1.0));
@@ -812,7 +863,9 @@ fn drag(rt: &mut Runtime<Bezel>, from: &str, to: &str) {
 fn settle(rt: &mut Runtime<Bezel>, done: impl Fn(&Bezel) -> bool) {
     wait_until(&mut rt.state, done);
     rt.invalidate();
-    rt.frame(1.0 / 60.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
 }
 
 #[test]
@@ -825,6 +878,10 @@ fn dragging_moves_connections_between_groups_and_reorders_groups() {
         snapshot(b).connection(&"n_lab".into()).unwrap().group == Some("g_files".into())
     });
     assert!(rt.state.sessions.is_empty(), "a drag is not a click");
+    press(&mut rt, "sidebar-sort");
+    settle(&mut rt, |b| {
+        snapshot(b).settings.sidebar_sort == bezel_core::library::SidebarSort::Custom
+    });
     drag(
         &mut rt,
         "section-g_files/section-header",
@@ -859,6 +916,81 @@ fn dragging_moves_connections_between_groups_and_reorders_groups() {
     let tab = rt.state.active.expect("lab opened in a Tab");
     assert!(matches!(screen(&rt.state, tab), Screen::SignIn(_)));
     assert_eq!(rt.state.session(tab).unwrap().to.name, "lab");
+}
+
+#[test]
+fn sidebar_sort_toggle_preserves_dragged_order_and_dragging_does_not_open_a_session() {
+    use bezel_core::library::SidebarSort;
+
+    let Fixture { bezel, _alive, .. } = fixture();
+    let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, "sidebar-sort");
+    settle(&mut rt, |b| snapshot(b).settings.sidebar_sort == SidebarSort::Custom);
+    drag(&mut rt, "n_dc01", "n_dc02");
+    settle(&mut rt, |b| {
+        snapshot(b).sections()[0].connections[0].id.as_str() == "n_dc02"
+    });
+    assert!(rt.state.sessions.is_empty());
+    press(&mut rt, "sidebar-sort");
+    settle(&mut rt, |b| {
+        snapshot(b).settings.sidebar_sort == SidebarSort::Alphabetical
+    });
+    assert_eq!(snapshot(&rt.state).sections()[1].connections[0].id.as_str(), "n_dc01");
+    press(&mut rt, "sidebar-sort");
+    settle(&mut rt, |b| snapshot(b).settings.sidebar_sort == SidebarSort::Custom);
+    assert_eq!(snapshot(&rt.state).sections()[0].connections[0].id.as_str(), "n_dc02");
+    let saved = Store_::open(library_file(&_alive), MemorySecrets::default())
+        .unwrap()
+        .snapshot();
+    assert_eq!(&saved, snapshot(&rt.state));
+}
+
+#[test]
+fn sidebar_drag_scrolls_to_offscreen_connections_and_escape_keeps_the_order() {
+    use bezel_core::library::SidebarSort;
+
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    for index in 0..35 {
+        bezel.apply(Change::AddConnection(Connection {
+            id: format!("n_extra{index}").as_str().into(),
+            name: format!("Extra {index}"),
+            host: "localhost".into(),
+            port: 3389,
+            credential: None,
+            group: Some("g_infra".into()),
+        }));
+    }
+    bezel.toggle_sidebar_sort();
+    wait_until(&mut bezel, |b| snapshot(b).settings.sidebar_sort == SidebarSort::Custom);
+    let original = snapshot(&bezel).clone();
+    let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = rt.find("n_dc01").unwrap();
+    let ([_, top, _, height], _) = rt.presented("sidebar-scroll").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(x, top + height - 4.0);
+    for _ in 0..240 {
+        rt.frame(1.0 / 60.0);
+    }
+    let last_y = rt.find("n_extra34").unwrap().1;
+    assert!(
+        last_y >= top && last_y < top + height,
+        "the bottom row at {last_y} must scroll into the viewport {top}..{}",
+        top + height
+    );
+    assert!(rt.state.dragging.is_some());
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.pointer_up(x, top + height - 4.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.dragging.is_none());
+    assert_eq!(snapshot(&rt.state), &original);
+    assert!(rt.state.sessions.is_empty());
 }
 
 fn command(c: char) -> KeyEvent {

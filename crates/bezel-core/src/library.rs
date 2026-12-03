@@ -142,6 +142,7 @@ pub struct Settings {
     pub command_key: CommandKey,
     /// The default of the certificate dialog's "Remember this certificate".
     pub remember_certificates: bool,
+    pub sidebar_sort: SidebarSort,
 }
 
 /// One setting changed, leaving the others as they are on disk.
@@ -150,6 +151,7 @@ pub enum Setting {
     Appearance(Appearance),
     CommandKey(CommandKey),
     RememberCertificates(bool),
+    SidebarSort(SidebarSort),
 }
 
 impl Settings {
@@ -158,6 +160,7 @@ impl Settings {
             Setting::Appearance(appearance) => self.appearance = appearance,
             Setting::CommandKey(command_key) => self.command_key = command_key,
             Setting::RememberCertificates(remember) => self.remember_certificates = remember,
+            Setting::SidebarSort(sort) => self.sidebar_sort = sort,
         }
         self
     }
@@ -170,6 +173,14 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarSort {
+    #[default]
+    Alphabetical,
+    Custom,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -212,8 +223,8 @@ impl Snapshot {
         connection.credential.as_ref().and_then(|id| self.credential(id))
     }
 
-    /// Every Group in order, each with its Connections alphabetically, then "Ungrouped" when
-    /// any Connection has no Group (or one missing from a hand-edited file).
+    /// Groups and Connections in the selected sort order, with Ungrouped last. Sorting for
+    /// display never changes the arrays that hold the custom order.
     pub fn sections(&self) -> Vec<Section<'_>> {
         let mut sections: Vec<Section<'_>> = self
             .groups
@@ -223,6 +234,9 @@ impl Snapshot {
                 connections: Vec::new(),
             })
             .collect();
+        if self.settings.sidebar_sort == SidebarSort::Alphabetical {
+            sections.sort_by_cached_key(|s| s.group.unwrap().name.to_lowercase());
+        }
         let mut ungrouped = Vec::new();
         for connection in &self.connections {
             let section = connection
@@ -240,8 +254,10 @@ impl Snapshot {
                 connections: ungrouped,
             });
         }
-        for section in &mut sections {
-            section.connections.sort_by_cached_key(|c| alphabetical(c));
+        if self.settings.sidebar_sort == SidebarSort::Alphabetical {
+            for section in &mut sections {
+                section.connections.sort_by_cached_key(|c| alphabetical(c));
+            }
         }
         sections
     }
@@ -291,6 +307,12 @@ pub enum Change {
     MoveConnection {
         connection: ConnectionId,
         group: Option<GroupId>,
+    },
+    /// Moves into the Group and places just before `before`, or last when `None`.
+    PositionConnection {
+        connection: ConnectionId,
+        group: Option<GroupId>,
+        before: Option<ConnectionId>,
     },
     /// Gives a Connection that asks each time the Credential just saved while signing in to
     /// `host`:`port`. Nothing changes when the Connection has a Credential by then or reaches
@@ -605,6 +627,47 @@ impl File {
                     .find(|c| c.item.id == connection)
                     .ok_or_else(|| gone("The connection"))?;
                 entry.item.group = group;
+            }
+            Change::PositionConnection {
+                connection,
+                group,
+                before,
+            } => {
+                if let Some(group) = &group {
+                    self.group(group)?;
+                }
+                let from = self
+                    .connections
+                    .iter()
+                    .position(|c| c.item.id == connection)
+                    .ok_or_else(|| gone("The connection"))?;
+                if let Some(before) = &before {
+                    let target = self
+                        .connections
+                        .iter()
+                        .find(|c| &c.item.id == before)
+                        .ok_or_else(|| gone("The connection to place it before"))?;
+                    let target_group = target
+                        .item
+                        .group
+                        .as_ref()
+                        .filter(|id| self.groups.iter().any(|g| &g.item.id == *id));
+                    if target_group != group.as_ref() {
+                        return Err(LibraryError::Stale(
+                            "The connection to place it before moved to another group".into(),
+                        ));
+                    }
+                    if before == &connection {
+                        return Ok(None);
+                    }
+                }
+                let mut entry = self.connections.remove(from);
+                entry.item.group = group;
+                let to = before
+                    .as_ref()
+                    .and_then(|id| self.connections.iter().position(|c| &c.item.id == id))
+                    .unwrap_or(self.connections.len());
+                self.connections.insert(to, entry);
             }
             Change::AssignCredential {
                 connection,
@@ -1158,6 +1221,7 @@ mod tests {
             appearance: Appearance::Dark,
             command_key: CommandKey::WindowsKey,
             remember_certificates: true,
+            ..Settings::default()
         };
         assert_eq!(library.snapshot().settings, expected);
         assert_eq!(open(&path).snapshot().settings, expected);
@@ -1215,7 +1279,7 @@ remembered = 2026-10-03
 "#;
 
     #[test]
-    fn the_sidebar_lists_groups_in_order_connections_alphabetically_and_ungrouped_last() {
+    fn the_sidebar_lists_groups_and_connections_alphabetically_and_ungrouped_last() {
         let (_dir, path) = temp_path();
         let mut library = populated(&path, &MemorySecrets::default());
         library
@@ -1235,11 +1299,98 @@ remembered = 2026-10-03
         assert_eq!(
             sections,
             vec![
-                (Some("Infrastructure"), vec!["DC01", "dc02"]),
                 (Some("File servers"), vec![]),
+                (Some("Infrastructure"), vec!["DC01", "dc02"]),
                 (None, vec!["lab", "orphan"]),
             ]
         );
+    }
+
+    #[test]
+    fn custom_order_and_sort_mode_survive_reopening_and_alphabetical_sorting() {
+        let (_dir, path) = temp_path();
+        let mut library = populated(&path, &MemorySecrets::default());
+        library
+            .apply(Change::Setting(Setting::SidebarSort(SidebarSort::Custom)))
+            .unwrap();
+        library
+            .apply(Change::PositionConnection {
+                connection: "n_dc01".into(),
+                group: Some("g_infra".into()),
+                before: Some("n_dc02".into()),
+            })
+            .unwrap();
+        library
+            .apply(Change::PositionConnection {
+                connection: "n_dc01".into(),
+                group: Some("g_infra".into()),
+                before: None,
+            })
+            .unwrap();
+        let saved = open(&path).snapshot();
+        assert_eq!(saved.settings.sidebar_sort, SidebarSort::Custom);
+        assert_eq!(
+            saved.sections()[0]
+                .connections
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["n_dc02", "n_dc01"]
+        );
+        library
+            .apply(Change::Setting(Setting::SidebarSort(SidebarSort::Alphabetical)))
+            .unwrap();
+        let alphabetical = open(&path).snapshot();
+        assert_eq!(alphabetical.sections()[0].group.unwrap().name, "File servers");
+        assert_eq!(alphabetical.sections()[1].connections[0].id.as_str(), "n_dc01");
+        assert_eq!(alphabetical.connections, saved.connections);
+        assert_eq!(alphabetical.groups, saved.groups);
+        library
+            .apply(Change::Setting(Setting::SidebarSort(SidebarSort::Custom)))
+            .unwrap();
+        assert_eq!(open(&path).snapshot(), saved);
+    }
+
+    #[test]
+    fn positioning_connections_keeps_hand_edits_and_refuses_a_stale_drop_target() {
+        let (_dir, path) = temp_path();
+        let mut library = populated(&path, &MemorySecrets::default());
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("id = \"n_lab\"", "id = \"n_lab\"\nfuture = \"keep\"");
+        fs::write(&path, text).unwrap();
+        library
+            .apply(Change::PositionConnection {
+                connection: "n_lab".into(),
+                group: Some("g_infra".into()),
+                before: Some("n_dc01".into()),
+            })
+            .unwrap();
+        let snapshot = open(&path).snapshot();
+        let lab = snapshot
+            .connections
+            .iter()
+            .position(|c| c.id.as_str() == "n_lab")
+            .unwrap();
+        assert_eq!(snapshot.connections[lab + 1].id.as_str(), "n_dc01");
+        assert!(fs::read_to_string(&path).unwrap().contains("future = \"keep\""));
+        let mut other = open(&path);
+        other
+            .apply(Change::MoveConnection {
+                connection: "n_dc01".into(),
+                group: None,
+            })
+            .unwrap();
+        let current = fs::read_to_string(&path).unwrap();
+        assert!(matches!(
+            library.apply(Change::PositionConnection {
+                connection: "n_lab".into(),
+                group: Some("g_infra".into()),
+                before: Some("n_dc01".into()),
+            }),
+            Err(LibraryError::Stale(_))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
     }
 
     #[test]

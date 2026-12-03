@@ -2,7 +2,7 @@
 //! own Library, so a render never shows the person's data.
 
 use bezel_core::address::Address;
-use bezel_core::library::{Connection, Credential, Group, Snapshot};
+use bezel_core::library::{Connection, Credential, Group, SidebarSort, Snapshot};
 use bezel_core::trust::{Certificate, Fingerprint, Question, TrustedCertificate};
 use bezel_rdp::{CertificateRequest, Ended};
 use rune::TextEdit;
@@ -51,6 +51,13 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sidebar", |s| {
         s.library = Library::Ready(library());
+        tab(s, connected(1, &dc01()));
+    }),
+    ("sidebar-custom", |s| {
+        let mut snapshot = library();
+        snapshot.settings.sidebar_sort = SidebarSort::Custom;
+        snapshot.connections.reverse();
+        s.library = Library::Ready(snapshot);
         tab(s, connected(1, &dc01()));
     }),
     ("sidebar-hidden", |s| {

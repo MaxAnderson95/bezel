@@ -1,11 +1,11 @@
-//! The Main window's sidebar: Groups in Max's order with their Connections alphabetically,
+//! The Main window's sidebar: alphabetical or saved custom order for Groups and Connections,
 //! Ungrouped last, status dots, hover actions, context menus and dragging, and a foot with
 //! Credentials, Certificates, Settings and +.
 
 use std::rc::Rc;
 
-use bezel_core::library::{ConnectionId, GroupId, Section, Snapshot};
-use rune::{Drag, El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
+use bezel_core::library::{ConnectionId, GroupId, Section, SidebarSort, Snapshot};
+use rune::{Cx, Drag, El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::shell::RowStatus;
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, Kit, Sidebar, SidebarHeader, SidebarRow,
@@ -13,18 +13,40 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::app::{Bezel, Dot, Library, Opening};
-use crate::manage::{Delete, Dragged, DropTargets};
+use crate::manage::{Delete, Dragged, DropSection, DropTargets, SidebarDrop, SidebarTargets};
 
 pub const WIDTH: f32 = 240.0;
 
-pub fn sidebar(s: &Bezel, k: &Kit) -> El {
+pub fn sidebar(s: &Bezel, k: &Kit, cx: &Cx<Bezel>) -> El {
     let column = col().key("sidebar-column").w(WIDTH).h_full().min_h(0.0);
     let list = match &s.library {
-        Library::Ready(snapshot) => connections(s, snapshot, k),
+        Library::Ready(snapshot) => connections(s, snapshot, k, cx),
         Library::Loading => Sidebar::new(),
         Library::Failed(_) => Sidebar::new().child(faint(k, "Bezel can't read its data file")),
     };
-    column.child(list.label("Connections").header(search(k)).footer(foot(s, k)).build(k))
+    let custom = s
+        .library
+        .ready()
+        .is_some_and(|s| s.settings.sidebar_sort == SidebarSort::Custom);
+    let sort = Button::new(if custom { "Sort: Custom" } else { "Sort: Alphabetical" })
+        .variant(ButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .disabled(s.library.ready().is_none())
+        .on_press(Bezel::toggle_sidebar_sort)
+        .build(k)
+        .key("sidebar-sort")
+        .label(if custom {
+            "Custom order. Switch to alphabetical order"
+        } else {
+            "Alphabetical order. Switch to custom order"
+        });
+    column.child(
+        list.label("Connections")
+            .header(search(k))
+            .header(sort)
+            .footer(foot(s, k))
+            .build(k),
+    )
 }
 
 /// "Connect or search": opens the command palette.
@@ -73,20 +95,30 @@ fn section_key(group: Option<&GroupId>) -> String {
     }
 }
 
-fn connections(s: &Bezel, snapshot: &Snapshot, k: &Kit) -> Sidebar {
+fn connections(s: &Bezel, snapshot: &Snapshot, k: &Kit, cx: &Cx<Bezel>) -> Sidebar {
     let sections = snapshot.sections();
     if snapshot.connections.is_empty() && snapshot.groups.is_empty() {
         return Sidebar::new().child(faint(k, "No connections yet"));
     }
-    let targets: DropTargets = Rc::new(
-        sections
+    let targets: DropTargets = Rc::new(SidebarTargets {
+        viewport: cx.window_layout("sidebar-scroll"),
+        list: cx.window_layout("sidebar-list"),
+        sections: sections
             .iter()
-            .map(|s| {
+            .filter_map(|s| {
                 let group = s.group.map(|g| g.id.clone());
-                (section_key(group.as_ref()), group)
+                Some(DropSection {
+                    rect: cx.window_layout(&section_key(group.as_ref()))?,
+                    group,
+                    connections: s
+                        .connections
+                        .iter()
+                        .filter_map(|c| Some((c.id.clone(), cx.window_layout(c.id.as_str())?)))
+                        .collect(),
+                })
             })
             .collect(),
-    );
+    });
     let mut list = Sidebar::new();
     for (index, section) in sections.iter().enumerate() {
         list = list.child(section_el(s, snapshot, section, index, &targets, k));
@@ -105,17 +137,19 @@ fn section_el(
     let group = section.group.map(|g| g.id.clone());
     let title = section.group.map_or("Ungrouped", |g| g.name.as_str());
     let mut header = SidebarHeader::new(title).build(k);
+    let custom = snapshot.settings.sidebar_sort == SidebarSort::Custom;
     if let Some(id) = group.clone() {
         let count = snapshot.groups.len();
         let menu_id = id.clone();
         let targets = targets.clone();
-        header = header
-            .on_secondary_press(move |_: &mut Bezel, press: PointerPress, tx: &mut Tx| {
-                group_menu(menu_id.clone(), index, count, press, tx)
-            })
-            .on_drag(move |s: &mut Bezel, d: &mut Drag, tx: &mut Tx| {
+        header = header.on_secondary_press(move |_: &mut Bezel, press: PointerPress, tx: &mut Tx| {
+            group_menu(menu_id.clone(), index, count, custom, press, tx)
+        });
+        if custom {
+            header = header.on_drag(move |s: &mut Bezel, d: &mut Drag, tx: &mut Tx| {
                 s.drag(Dragged::Group(id.clone()), d, &targets, tx)
             });
+        }
     }
     let mut column = col()
         .key(section_key(group.as_ref()))
@@ -125,8 +159,26 @@ fn section_el(
         .gap(2.0)
         .pb(8.0)
         .child(header);
+    let drop = s.dragging.as_ref().and_then(|d| d.target.as_ref()).filter(|_| custom);
+    if matches!(drop, Some(SidebarDrop::Group { before }) if *before == group) {
+        column = column.child(drop_line(k).absolute(0.0, 0.0));
+    }
     for connection in &section.connections {
-        column = column.child(connection_row(s, &connection.id, &connection.name, targets, k));
+        let mut item = connection_row(s, &connection.id, &connection.name, targets, k);
+        if matches!(drop, Some(SidebarDrop::Connection { group: target, before: Some(before) }) if target == &group && before == &connection.id)
+        {
+            item = item.child(drop_line(k).absolute(0.0, -1.0));
+        }
+        column = column.child(item);
+    }
+    if matches!(drop, Some(SidebarDrop::Connection { group: target, before: None }) if target == &group) {
+        column = column.child(drop_line(k).pin(Some(0.0), None, Some(0.0), Some(6.0)));
+    }
+    if group.is_some()
+        && targets.sections.last().is_some_and(|last| last.group == group)
+        && matches!(drop, Some(SidebarDrop::Group { before: None }))
+    {
+        column = column.child(drop_line(k).pin(Some(0.0), None, Some(0.0), Some(0.0)));
     }
     match (&s.dragging, group) {
         (Some(d), Some(group)) if d.item == Dragged::Group(group.clone()) => {
@@ -134,6 +186,14 @@ fn section_el(
         }
         _ => column,
     }
+}
+
+fn drop_line(k: &Kit) -> El {
+    el().key("drop-line")
+        .w_full()
+        .h(2.0)
+        .fill(k.c.border_focus)
+        .a11y_hidden()
 }
 
 fn connection_row(s: &Bezel, id: &ConnectionId, name: &str, targets: &DropTargets, k: &Kit) -> El {
@@ -238,12 +298,12 @@ fn on_connection_menu(s: &mut Bezel, id: ConnectionId, groups: &[(GroupId, Strin
     }
 }
 
-fn group_menu(id: GroupId, index: usize, count: usize, press: PointerPress, tx: &mut Tx) {
+fn group_menu(id: GroupId, index: usize, count: usize, custom: bool, press: PointerPress, tx: &mut Tx) {
     let menu = PopupMenu::new()
         .item(PopupItem::new("new", "New connection…"))
         .item(PopupItem::new("rename", "Rename…"))
-        .item(PopupItem::new("up", "Move up").enabled(index > 0))
-        .item(PopupItem::new("down", "Move down").enabled(index + 1 < count))
+        .item(PopupItem::new("up", "Move up").enabled(custom && index > 0))
+        .item(PopupItem::new("down", "Move down").enabled(custom && index + 1 < count))
         .separator()
         .item(PopupItem::new("delete", "Delete…"));
     tx.popup_menu(menu, press, move |s: &mut Bezel, picked, _| match picked {

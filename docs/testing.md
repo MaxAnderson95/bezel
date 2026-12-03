@@ -59,7 +59,8 @@ Run this section once per host and tick the host's column.
 
 - [ ] First run: the sidebar reads "No connections yet" and the panel shows Add connection.
 - [ ] New connection with only a Host (`dc01.corp.lan:3390`) is named `dc01`, keeps the port, and appears under its Group, alphabetically; Connections without a Group sit under Ungrouped, last.
-- [ ] Groups keep the order set by dragging a Group's title and by Move up and Move down; Connections drag between Groups and move with Move to group; Delete on a Group moves its Connections to Ungrouped.
+- [ ] The sort button switches between Alphabetical and Custom. In Custom, drag Connections up and down within a Group, between Groups, into an empty Group and within Ungrouped; the insertion line matches the saved position. Drag a Group's title or use Move up and Move down to reorder Groups. Switch to Alphabetical and back, then relaunch: custom order and the selected mode persist.
+- [ ] Connections drag between Groups in Alphabetical mode while remaining alphabetized; Move to group works in either mode; Delete on a Group moves its Connections to Ungrouped.
 - [ ] Edit, Duplicate and Delete (with its confirmation) from a Connection's context menu and its hover pencil.
 - [ ] A Connection with a Credential signs in without asking; its row shows an amber dot while connecting and a green one once connected.
 - [ ] "Ask each time" shows the sign-in sheet; picking a saved Credential there connects with it; typing one with Save as credential ticked asks for a name, connects, lists it under Credentials with the password in Keychain Access under `io.github.maxanderson95.bezel.<credential id>`, and the Connection signs in with it from then on; a wrong password typed that way asks for the Credential's password, not the sheet.
@@ -74,6 +75,7 @@ Run this section once per host and tick the host's column.
 - [ ] From launch, without the mouse: ⌘K, type a saved Connection, Return opens it in a Tab; repeat until five Sessions are open, using ⌥Return on an open one for a second Session, a typed host for a New host, and ⌘Return for one in a Session window. ⌘1 to ⌘9 and ⇧⌘[ / ⇧⌘] switch Tabs; ⌘W closes the current one.
 - [ ] Choosing an open Connection in the sidebar or the palette switches to its Tab or Session window; ⌥-click in the sidebar opens another Session.
 - [ ] Drag a Tab down off the tab row: it becomes a Session window under the pointer, still connected (no "Connecting…", the remote desktop keeps its state). Move to new window in the Tab's context menu and the tab row's actions does the same.
+- [ ] Drag Tabs left and right, including the active Tab: the order changes without reconnecting. Escape during reorder or tear-out keeps the Tab in its original place. The only Tab can also tear out.
 - [ ] In a Session window: the title bar shows the name, the status line appears on hover, Send Ctrl+Alt+Del reaches Windows, and Move to main window makes it the last Tab, still connected.
 - [ ] Drag a Session window by its title bar onto the Main window's tab row: it becomes a Tab again, still connected.
 - [ ] The sidebar's hover action and Open in new window open a Connection straight into a Session window.
