@@ -22,6 +22,9 @@ use bezel_core::trust::{Certificate, CertificateError, Decision, Question, Sessi
 use ironrdp_client::config::{Config, ConfigBuilder, Destination};
 use ironrdp_client::output_channel::{OutputEventReceiver, output_channel};
 use ironrdp_client::rdp::{AutoReconnectDecision, RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
+use ironrdp_connector::credssp::{KdcResolution, KerberosConfig};
+use ironrdp_connector::sspi::detect_kdc_url;
+use ironrdp_connector::sspi::kerberos::client::principal::get_client_principal_realm;
 use ironrdp_input::{Database, MousePosition, Operation};
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 use rune_image::Pixels;
@@ -506,6 +509,12 @@ impl Engine {
         });
         let muted = self.muted.clone();
         let (username, domain) = self.auth.username.protocol_parts();
+        // IronRDP offers NTLM alone without a Kerberos configuration, and once CredSSP has
+        // chosen Kerberos a KDC error ends the sign-in instead of falling back to NTLM. So
+        // Kerberos is chosen here only when sspi finds a KDC for the user's realm, through
+        // krb5.conf or DNS SRV records; a local account has no realm and signs in with NTLM.
+        let realm = get_client_principal_realm(&username, domain.as_deref().unwrap_or_default());
+        let kdc = (!realm.is_empty()).then(|| detect_kdc_url(&realm)).flatten();
         let mut builder = ConfigBuilder::new()
             .with_destination(Destination::from_parts(host.clone(), *port))
             .with_username(username)
@@ -532,6 +541,13 @@ impl Engine {
             .with_static_channel(move |_| Some(audio::channel(muted.clone())));
         if let Some(domain) = domain {
             builder = builder.with_domain(domain);
+        }
+        if let Some(kdc) = kdc {
+            info!(%realm, %kdc, "signing in with Kerberos");
+            builder = builder.with_kerberos_config(KerberosConfig {
+                kdc_resolution: KdcResolution::KdcUrl(Some(kdc)),
+                hostname: "Bezel".into(),
+            });
         }
         builder.build()
     }
