@@ -11,7 +11,9 @@ macOS on Apple silicon or Intel. The code also builds on Linux so CI keeps it po
 
 ## Install
 
-Bezel is installed by building it from source. With Rust installed through rustup (the pinned toolchain in `rust-toolchain.toml` installs itself):
+Download `Bezel-vX.Y.Z-macos-arm64.dmg` from the [latest release](https://github.com/MaxAnderson95/bezel/releases/latest) (`SHA256SUMS` in the same release lists its checksum), open it, drag Bezel onto the Applications folder, then close the window and eject the disk image. The app and the disk image are signed with Developer ID and notarized, so Bezel opens without a Gatekeeper warning.
+
+The release is for Apple silicon. On an Intel Mac, or to build from source, install Rust through rustup (the pinned toolchain in `rust-toolchain.toml` installs itself) and run:
 
 ```sh
 scripts/bundle.sh
