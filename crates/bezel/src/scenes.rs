@@ -13,6 +13,7 @@ use crate::app::{
     today,
 };
 use crate::manage::Delete;
+use crate::updater::Updates;
 use crate::windows::Window;
 
 type Scene = (&'static str, fn(&mut Bezel));
@@ -274,9 +275,26 @@ pub const SCENES: &[Scene] = &[
     ("settings", |s| {
         s.library = Library::Ready(library());
         tab(s, connected(1, &dc01()));
+        s.updates = Some(updates(None));
         s.open_settings();
     }),
+    ("update-reminder", |s| {
+        s.library = Library::Ready(library());
+        tab(s, connected(1, &dc01()));
+        s.updates = Some(updates(Some("1.1.0")));
+    }),
 ];
+
+/// Sparkle's state as Bezel.app sees it, with a fixed version so a release changes no golden.
+fn updates(pending: Option<&str>) -> Updates {
+    Updates {
+        version: "1.0.0".into(),
+        can_check: true,
+        checks_automatically: true,
+        installs_automatically: false,
+        pending: pending.map(str::to_owned),
+    }
+}
 
 fn session(id: u64, to: Destination, screen: Screen) -> Session {
     let mut session = fixture_session(id, to, Phase::Connecting, None);

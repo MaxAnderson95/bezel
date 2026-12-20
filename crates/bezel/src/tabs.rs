@@ -3,7 +3,7 @@
 
 use rune::{Cx, El, PointerPress, PopupItem, PopupMenu, Tx, el, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip, TearOutSpec};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons;
 
 use crate::app::{Bezel, Dot, Screen, Session, SessionId};
@@ -201,6 +201,9 @@ pub fn titlebar(s: &Bezel, k: &Kit, cx: &mut Cx<Bezel>, layer: &mut Vec<El>) -> 
         );
     }
     bar = bar.child(tabs);
+    if let Some(pending) = s.updates.as_ref().and_then(|u| u.pending.as_deref()) {
+        bar = bar.child(update_reminder(pending, k));
+    }
     if let Some(session) = s.current().and_then(|id| s.session(id)) {
         bar = bar.child(main_actions(session, k));
     }
@@ -219,6 +222,18 @@ fn tab_menu(id: SessionId, press: PointerPress, tx: &mut Tx) {
         Some("close") => s.close(id),
         _ => {}
     });
+}
+
+/// A scheduled update Sparkle held back (see `updater`), until it is looked at.
+fn update_reminder(version: &str, k: &Kit) -> El {
+    Button::new(format!("Update to {version}"))
+        .icon(&icons::DOWNLOAD)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(|s: &mut Bezel| s.updater.check_now())
+        .build(k)
+        .key("update-reminder")
+        .preserve_focus_on_press(true)
 }
 
 /// The current Tab's actions at the right of the tab row.

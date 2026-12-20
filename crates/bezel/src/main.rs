@@ -12,6 +12,7 @@ mod sheets;
 mod sidebar;
 mod store;
 mod tabs;
+mod updater;
 mod view;
 mod windows;
 
@@ -95,10 +96,19 @@ fn menu_items() -> impl Iterator<Item = MenuItem<Bezel>> {
         .key_equivalent(keys.parse().expect("a valid key equivalent"))
         .keys_first()
     };
-    std::iter::once(item(SETTINGS)).chain(SESSION.into_iter().map(move |entry| match entry {
-        Some(command) => item(command).menu("Session"),
-        None => MenuItem::separator().menu("Session"),
-    }))
+    // Above Settings…, as in every Mac app that updates itself; only Bezel.app does.
+    let updates = cfg!(target_os = "macos").then(|| {
+        MenuItem::new("Check for Updates…", |s: &mut Bezel, _: &mut Tx| {
+            s.updater.check_now()
+        })
+    });
+    updates
+        .into_iter()
+        .chain(std::iter::once(item(SETTINGS)))
+        .chain(SESSION.into_iter().map(move |entry| match entry {
+            Some(command) => item(command).menu("Session"),
+            None => MenuItem::separator().menu("Session"),
+        }))
 }
 
 /// A daily log in the platform log folder, keeping a week. IronRDP and the libraries under it

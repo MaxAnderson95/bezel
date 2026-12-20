@@ -9,13 +9,17 @@
 # (v1.2.0-beta.1) makes a prerelease. Bezel.app's CFBundleShortVersionString is the version without
 # the prerelease suffix (1.2.0), and its CFBundleVersion is the UTC build time.
 #
-# Dry run: run this workflow by hand (Actions > Release > Run workflow). It builds both artifacts
-# and uploads them to the run, and never creates a release.
+# Dry run: run this workflow by hand (Actions > Release > Run workflow). It builds both artifacts,
+# signs the macOS one for Sparkle, uploads them to the run, and never creates a release.
 #
-# The macOS build is signed with Developer ID and notarized, so every run (dry runs too) needs the
-# secrets DEVELOPER_ID_P12, DEVELOPER_ID_P12_PASSWORD and APP_STORE_CONNECT_API_KEY and the
-# variables APP_STORE_CONNECT_API_KEY_ID and APP_STORE_CONNECT_API_ISSUER_ID (AGENTS.md, "Release
-# signing"). The Windows build is unsigned.
+# The macOS build is signed with Developer ID and notarized, and its zip is signed for Sparkle, so
+# every run (dry runs too) needs the secrets DEVELOPER_ID_P12, DEVELOPER_ID_P12_PASSWORD,
+# APP_STORE_CONNECT_API_KEY and SPARKLE_ED_PRIVATE_KEY and the variables
+# APP_STORE_CONNECT_API_KEY_ID and APP_STORE_CONNECT_API_ISSUER_ID (AGENTS.md, "Release signing").
+# The Windows build is unsigned.
+#
+# A stable release also gets appcast.xml, the Sparkle feed, and then this workflow dispatches
+# pages.yaml on main to publish it at https://bezel.maxanderson.tech/updates/macos/appcast.xml.
 
 name: Release
 
@@ -122,6 +126,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.sparkle.outputs.version }}
+      bundle_version: ${{ steps.sparkle.outputs.bundle_version }}
+      minimum_system_version: ${{ steps.sparkle.outputs.minimum_system_version }}
+      ed_signature: ${{ steps.sparkle.outputs.ed_signature }}
+      length: ${{ steps.sparkle.outputs.length }}
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       APP_VERSION: ${{ needs.prepare.outputs.app_version }}
@@ -137,9 +147,10 @@ jobs:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           missing=()
-          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID; do
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID SPARKLE_ED_PRIVATE_KEY; do
             [[ -n "${!name}" ]] || missing+=("$name")
           done
           if (( ${#missing[@]} )); then
@@ -246,6 +257,29 @@ jobs:
       - name: Zip Bezel.app
         run: ditto -c -k --keepParent target/release/Bezel.app "Bezel-$TAG-macos-arm64.zip"
 
+      - name: Sign the update for Sparkle
+        id: sparkle
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          archive="Bezel-$TAG-macos-arm64.zip"
+          plist=target/release/Bezel.app/Contents/Info.plist
+          key="$RUNNER_TEMP/sparkle.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printenv SPARKLE_ED_PRIVATE_KEY > "$key")
+          # The same Sparkle download the build linked and embedded.
+          sign_update="$(scripts/sparkle.sh)/bin/sign_update"
+          signature="$("$sign_update" --ed-key-file "$key" -p "$archive")"
+          "$sign_update" --verify --ed-key-file "$key" "$archive" "$signature"
+          {
+            echo "ed_signature=$signature"
+            echo "length=$(stat -f %z "$archive")"
+            echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+            echo "bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+            echo "minimum_system_version=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bezel-macos-arm64
@@ -309,11 +343,17 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bezel-*
@@ -345,3 +385,31 @@ jobs:
             --generate-notes \
             "${flags[@]}" \
             -- *
+
+      # Prereleases stay out of the feed, so Sparkle only offers stable releases. SHA256SUMS
+      # lists the downloads only, not the feed.
+      - name: Attach the Sparkle appcast
+        if: needs.prepare.outputs.prerelease == 'false'
+        env:
+          APP_NAME: Bezel
+          FEED_URL: https://bezel.maxanderson.tech/updates/macos/appcast.xml
+          ASSET: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.zip
+          APP_VERSION: ${{ needs.macos.outputs.version }}
+          BUNDLE_VERSION: ${{ needs.macos.outputs.bundle_version }}
+          MINIMUM_SYSTEM_VERSION: ${{ needs.macos.outputs.minimum_system_version }}
+          ED_SIGNATURE: ${{ needs.macos.outputs.ed_signature }}
+          LENGTH: ${{ needs.macos.outputs.length }}
+          NOTES_HTML: ${{ runner.temp }}/notes.html
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          gh api markdown -f mode=gfm -f context="$GH_REPO" -F text=@"$RUNNER_TEMP/notes.md" > "$NOTES_HTML"
+          scripts/appcast.sh > "$RUNNER_TEMP/appcast.xml"
+          gh release upload "$TAG" "$RUNNER_TEMP/appcast.xml"
+
+      # GitHub Pages only serves deployments from main: a deploy from this tag reports success while
+      # the site keeps serving the last main deployment. A GITHUB_TOKEN can still trigger
+      # workflow_dispatch, so pages.yaml deploys from main.
+      - name: Publish the update feed
+        if: needs.prepare.outputs.prerelease == 'false'
+        run: gh workflow run pages.yaml --ref main
