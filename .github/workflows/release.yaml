@@ -10,11 +10,13 @@
 # the prerelease suffix (1.2.0), and its CFBundleVersion is the UTC build time.
 #
 # Dry run: run this workflow by hand (Actions > Release > Run workflow). It builds both artifacts,
-# signs the macOS one for Sparkle, uploads them to the run, and never creates a release.
+# signs, notarizes and staples the macOS disk image and signs it for Sparkle, uploads them to the
+# run, and never creates a release.
 #
-# The macOS build is signed with Developer ID and notarized, and its zip is signed for Sparkle, so
-# every run (dry runs too) needs the secrets DEVELOPER_ID_P12, DEVELOPER_ID_P12_PASSWORD,
-# APP_STORE_CONNECT_API_KEY and SPARKLE_ED_PRIVATE_KEY and the variables
+# The macOS build is a disk image holding Bezel.app and an Applications link. The app and the disk
+# image are each signed with Developer ID, notarized and stapled, and the image is signed for
+# Sparkle, so every run (dry runs too) needs the secrets DEVELOPER_ID_P12,
+# DEVELOPER_ID_P12_PASSWORD, APP_STORE_CONNECT_API_KEY and SPARKLE_ED_PRIVATE_KEY and the variables
 # APP_STORE_CONNECT_API_KEY_ID and APP_STORE_CONNECT_API_ISSUER_ID (AGENTS.md, "Release signing").
 # The Windows build is unsigned.
 #
@@ -225,7 +227,7 @@ jobs:
             exit 1
           fi
 
-      - name: Notarize and staple
+      - name: Notarize and staple Bezel.app
         env:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
@@ -254,16 +256,64 @@ jobs:
           echo "$assessment"
           grep -q 'source=Notarized Developer ID' <<<"$assessment"
 
-      - name: Zip Bezel.app
-        run: ditto -c -k --keepParent target/release/Bezel.app "Bezel-$TAG-macos-arm64.zip"
+      - name: Build the disk image
+        run: scripts/build-dmg.sh target/release/Bezel.app "Bezel-$TAG-macos-arm64.dmg"
 
+      # A disk image is not code, so it is signed without the hardened runtime option.
+      - name: Sign, notarize and staple the disk image
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          dmg="Bezel-$TAG-macos-arm64.dmg"
+          key="$RUNNER_TEMP/notary-key.p8"
+          trap 'rm -f "$key"' EXIT
+          codesign --force --sign "$CODESIGN_IDENTITY" --timestamp "$dmg"
+          (umask 077 && printenv APP_STORE_CONNECT_API_KEY > "$key")
+          credentials=(--key "$key" --key-id "$APP_STORE_CONNECT_API_KEY_ID" --issuer "$APP_STORE_CONNECT_API_ISSUER_ID")
+          result="$(xcrun notarytool submit "$dmg" "${credentials[@]}" --wait --timeout 1h --output-format json)" || true
+          id="$(jq -r '.id // empty' <<<"$result")"
+          status="$(jq -r '.status // empty' <<<"$result")"
+          if [[ "$status" != Accepted ]]; then
+            echo "::error::Disk image notarization did not succeed (status: ${status:-none})"
+            echo "$result"
+            [[ -z "$id" ]] || xcrun notarytool log "$id" "${credentials[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          assessment="$(spctl -a -t open --context context:primary-signature -vv "$dmg" 2>&1)"
+          echo "$assessment"
+          grep -q 'source=Notarized Developer ID' <<<"$assessment"
+
+      - name: Verify the disk image contents
+        run: |
+          dmg="Bezel-$TAG-macos-arm64.dmg"
+          mountpoint="$RUNNER_TEMP/bezel-dmg"
+          mkdir -p "$mountpoint"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" "$dmg"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          contents="$(ls -A "$mountpoint")"
+          if [[ "$contents" != $'Applications\nBezel.app' ]]; then
+            echo "::error::The disk image must hold only Bezel.app and Applications, found: ${contents//$'\n'/, }"
+            exit 1
+          fi
+          if [[ ! -L "$mountpoint/Applications" || "$(readlink "$mountpoint/Applications")" != /Applications ]]; then
+            echo "::error::Applications in the disk image is not a symlink to /Applications"
+            exit 1
+          fi
+          codesign --verify --strict --deep --verbose=2 "$mountpoint/Bezel.app"
+          spctl -a -vv "$mountpoint/Bezel.app"
+
+      # Stapling changed the disk image, so Sparkle signs it last.
       - name: Sign the update for Sparkle
         id: sparkle
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          archive="Bezel-$TAG-macos-arm64.zip"
+          archive="Bezel-$TAG-macos-arm64.dmg"
           plist=target/release/Bezel.app/Contents/Info.plist
           key="$RUNNER_TEMP/sparkle.key"
           trap 'rm -f "$key"' EXIT
@@ -283,7 +333,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bezel-macos-arm64
-          path: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.zip
+          path: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.dmg
           if-no-files-found: error
 
       - name: Delete the signing keychain
@@ -393,7 +443,7 @@ jobs:
         env:
           APP_NAME: Bezel
           FEED_URL: https://bezel.maxanderson.tech/updates/macos/appcast.xml
-          ASSET: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.zip
+          ASSET: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.dmg
           APP_VERSION: ${{ needs.macos.outputs.version }}
           BUNDLE_VERSION: ${{ needs.macos.outputs.bundle_version }}
           MINIMUM_SYSTEM_VERSION: ${{ needs.macos.outputs.minimum_system_version }}

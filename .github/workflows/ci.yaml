@@ -53,6 +53,16 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # Packs the debug build, signed ad hoc, the way the release packs its Developer ID build.
+      - name: Build the disk image
+        if: runner.os == 'macOS'
+        env:
+          BEZEL_BINARY: target/debug/bezel
+        run: |
+          cargo build --locked -p bezel
+          scripts/bundle.sh
+          scripts/build-dmg.sh target/release/Bezel.app target/release/Bezel.dmg
+
       # The golden test runs on macOS only (crates/bezel/tests/goldens.rs).
       - name: Upload renders that missed their goldens
         if: failure() && runner.os == 'macOS'
