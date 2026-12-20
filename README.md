@@ -18,7 +18,7 @@ scripts/bundle.sh
 open target/release/Bezel.app
 ```
 
-`scripts/bundle.sh` builds a release binary and wraps it in `Bezel.app`, with its icon and an ad-hoc signature for this Mac. `cargo run -p bezel` runs it without a bundle.
+`scripts/bundle.sh` builds a release binary and wraps it in `Bezel.app` with its icon, signed ad hoc for this Mac. Set `CODESIGN_IDENTITY` to sign with one of your own identities instead. `cargo run -p bezel` runs it without a bundle.
 
 ## Use
 
@@ -43,7 +43,7 @@ Settings (⌘,) opens in the Main window. Changes save immediately. Click a Tab 
 ## Files
 
 - `~/Library/Application Support/Bezel/bezel.toml` holds Connections, Groups, Credential names and usernames, settings and remembered certificates. It can be edited by hand; Bezel never overwrites a copy it can't read.
-- Passwords live only in the Keychain, one item per Credential named `io.github.maxanderson95.bezel.<credential id>`.
+- Passwords live only in the Keychain, one item per Credential named `tech.maxanderson.bezel.<credential id>`. Builds before the Developer ID signed release named them `io.github.maxanderson95.bezel.<credential id>`; Bezel moves each one the first time it needs it, and macOS asks for your login password once per Credential.
 - `~/Library/Logs/Bezel` holds a daily log, kept for a week, with no passwords in it. "Copy details" under a connection error copies what the log would need.
 
 ## License

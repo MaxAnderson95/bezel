@@ -10,6 +10,11 @@
 #
 # Dry run: run this workflow by hand (Actions > Release > Run workflow). It builds both artifacts
 # and uploads them to the run, and never creates a release.
+#
+# The macOS build is signed with Developer ID and notarized, so every run (dry runs too) needs the
+# secrets DEVELOPER_ID_P12, DEVELOPER_ID_P12_PASSWORD and APP_STORE_CONNECT_API_KEY and the
+# variables APP_STORE_CONNECT_API_KEY_ID and APP_STORE_CONNECT_API_ISSUER_ID (AGENTS.md, "Release
+# signing"). The Windows build is unsigned.
 
 name: Release
 
@@ -103,7 +108,27 @@ jobs:
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       VERSION: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Check signing credentials
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          missing=()
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD APP_STORE_CONNECT_API_KEY APP_STORE_CONNECT_API_KEY_ID APP_STORE_CONNECT_API_ISSUER_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Set these repository secrets or variables before releasing: ${missing[*]}"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -120,9 +145,34 @@ jobs:
           key: aarch64-apple-darwin
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Import the Developer ID certificate
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          trap 'rm -f "$certificate"' EXIT
+          (umask 077 && printenv DEVELOPER_ID_P12 | base64 --decode > "$certificate")
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo "::error::DEVELOPER_ID_P12 has no Developer ID Application identity"
+            exit 1
+          fi
+          echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
       - name: Build for Apple silicon
         run: cargo build --locked --release -p bezel --target aarch64-apple-darwin
 
+      # Signs with CODESIGN_IDENTITY, which the import step set.
       - name: Bundle Bezel.app
         env:
           BEZEL_BINARY: target/aarch64-apple-darwin/release/bezel
@@ -146,6 +196,35 @@ jobs:
             exit 1
           fi
 
+      - name: Notarize and staple
+        env:
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ vars.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_API_ISSUER_ID }}
+        run: |
+          app=target/release/Bezel.app
+          key="$RUNNER_TEMP/notary-key.p8"
+          submission="$RUNNER_TEMP/notarize.zip"
+          trap 'rm -f "$key" "$submission"' EXIT
+          (umask 077 && printenv APP_STORE_CONNECT_API_KEY > "$key")
+          ditto -c -k --keepParent "$app" "$submission"
+          credentials=(--key "$key" --key-id "$APP_STORE_CONNECT_API_KEY_ID" --issuer "$APP_STORE_CONNECT_API_ISSUER_ID")
+          result="$(xcrun notarytool submit "$submission" "${credentials[@]}" --wait --timeout 1h --output-format json)" || true
+          id="$(jq -r '.id // empty' <<<"$result")"
+          status="$(jq -r '.status // empty' <<<"$result")"
+          if [[ "$status" != Accepted ]]; then
+            echo "::error::Notarization did not succeed (status: ${status:-none})"
+            echo "$result"
+            [[ -z "$id" ]] || xcrun notarytool log "$id" "${credentials[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)"
+          echo "$assessment"
+          grep -q 'source=Notarized Developer ID' <<<"$assessment"
+
       - name: Zip Bezel.app
         run: ditto -c -k --keepParent target/release/Bezel.app "Bezel-$TAG-macos-arm64.zip"
 
@@ -154,6 +233,13 @@ jobs:
           name: bezel-macos-arm64
           path: Bezel-${{ needs.prepare.outputs.tag }}-macos-arm64.zip
           if-no-files-found: error
+
+      - name: Delete the signing keychain
+        if: always()
+        run: |
+          if [[ -n "${SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN"
+          fi
 
   windows:
     name: Windows
@@ -231,12 +317,8 @@ jobs:
           fi
           notes=$RUNNER_TEMP/notes.md
           cat > "$notes" <<'NOTES'
-          These builds are unsigned.
-
-          - **macOS**: Gatekeeper blocks the app the first time it opens. Right-click Bezel.app and choose Open, or run `xattr -dr com.apple.quarantine Bezel.app`.
-          - **Windows**: SmartScreen may warn about the executable. Choose More info, then Run anyway.
-
-          Code signing and notarization may come later.
+          - **macOS**: Bezel.app is signed with Developer ID and notarized by Apple, so it opens without a Gatekeeper warning.
+          - **Windows**: the executable is unsigned. SmartScreen may warn about it. Choose More info, then Run anyway.
           NOTES
           flags=()
           if [[ "$PRERELEASE" == "true" ]]; then

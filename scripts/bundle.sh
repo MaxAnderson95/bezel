@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds Bezel and wraps it in Bezel.app with an ad-hoc signature, for running on this Mac.
-# With BEZEL_BINARY set to an executable built elsewhere (the release workflow's Apple silicon
-# build), that file goes into the app instead and nothing is built.
+# Builds Bezel and wraps it in a signed Bezel.app. With BEZEL_BINARY set to an executable built
+# elsewhere (the release workflow's Apple silicon build), that file goes into the app instead and
+# nothing is built. CODESIGN_IDENTITY names the signing identity; the default, -, signs ad hoc for
+# running on this Mac. The hardened runtime is always on, as notarization requires.
 set -eu
 cd "$(dirname "$0")/.."
 binary=${BEZEL_BINARY:-}
@@ -23,7 +24,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleExecutable</key><string>bezel</string>
   <key>CFBundleIconFile</key><string>Bezel</string>
-  <key>CFBundleIdentifier</key><string>io.github.maxanderson95.bezel</string>
+  <key>CFBundleIdentifier</key><string>tech.maxanderson.bezel</string>
   <key>CFBundleName</key><string>Bezel</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
@@ -33,6 +34,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+identity=${CODESIGN_IDENTITY:--}
+if [ "$identity" = - ]; then
+  codesign --force --options runtime --sign "$identity" "$app"
+else
+  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+fi
 codesign --verify --strict "$app"
 echo "$app"
