@@ -13,7 +13,7 @@ Bezel is a small, fast RDP client for connecting from a Mac to Windows machines.
 
 ## Non-goals for v1
 
-File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitors per Session, shared Mac folders, printers, smart cards, Azure Virtual Desktop or Entra ID sign-in, Kerberos single sign-on from Mac tickets, KDC proxy, Windows or Linux releases, signed or notarized builds, auto-update, restoring Sessions at launch, per-Connection display or device settings.
+File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitors per Session, shared Mac folders, printers, smart cards, Azure Virtual Desktop or Entra ID sign-in, Kerberos single sign-on from Mac tickets, KDC proxy, Windows or Linux releases, auto-update, restoring Sessions at launch, per-Connection display or device settings.
 
 ## Experience
 
@@ -118,7 +118,7 @@ Bezel writes a rotating log to `~/Library/Logs/Bezel`. Passwords and other secre
 
 ## Data
 
-One TOML file, `~/Library/Application Support/Bezel/bezel.toml`, written atomically (write to a temporary file, then rename). Passwords live only in the Keychain, one item per Credential with service `io.github.maxanderson95.bezel.<credential id>` and account `<credential id>` ([ADR 0002](adr/0002-toml-file-and-keychain-storage.md)); `rune::Credentials` keeps one item per service. IDs are random and stable, so renaming never orphans a Keychain item. Array order holds the custom order for Groups and Connections; filtering Connections by Group preserves their relative array order. Alphabetical display does not rewrite either array.
+One TOML file, `~/Library/Application Support/Bezel/bezel.toml`, written atomically (write to a temporary file, then rename). Passwords live only in the Keychain, one item per Credential with service `tech.maxanderson.bezel.<credential id>` and account `<credential id>` ([ADR 0002](adr/0002-toml-file-and-keychain-storage.md)); `rune::Credentials` keeps one item per service. IDs are random and stable, so renaming never orphans a Keychain item. Array order holds the custom order for Groups and Connections; filtering Connections by Group preserves their relative array order. Alphabetical display does not rewrite either array.
 
 ```toml
 version = 1
@@ -199,7 +199,7 @@ Rune views and window management: Main window, Session windows, sidebar, tabs, p
 
 ## Build, CI and testing
 
-- `cargo build` builds everything; a `scripts/bundle.sh` wraps the binary into `Bezel.app` with an ad-hoc signature for local use. Installing is building from source.
+- `cargo build` builds everything; `scripts/bundle.sh` wraps the binary into `Bezel.app` with the bundle ID `tech.maxanderson.bezel`, signed ad hoc for local use or with `CODESIGN_IDENTITY`. Tagged releases sign it with Developer ID and notarize it.
 - CI on GitHub Actions: macOS builds and tests the workspace; Linux builds and tests the workspace too. Actions are pinned by SHA.
 - **Unit tests** in `bezel-core`: Library invariants and round-trips (including refusing to overwrite a bad file), every Trust outcome, key mapping, username splitting.
 - **Snapshot tests**: named fixture scenes of each screen, rendered headless in light and dark and compared with goldens, as Hex does.
