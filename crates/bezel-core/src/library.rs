@@ -143,6 +143,15 @@ pub struct Settings {
     /// The default of the certificate dialog's "Remember this certificate".
     pub remember_certificates: bool,
     pub sidebar_sort: SidebarSort,
+    pub connection_list: ConnectionList,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConnectionList {
+    #[default]
+    Sidebar,
+    OnDemand,
 }
 
 /// One setting changed, leaving the others as they are on disk.
@@ -152,6 +161,7 @@ pub enum Setting {
     CommandKey(CommandKey),
     RememberCertificates(bool),
     SidebarSort(SidebarSort),
+    ConnectionList(ConnectionList),
 }
 
 impl Settings {
@@ -161,6 +171,7 @@ impl Settings {
             Setting::CommandKey(command_key) => self.command_key = command_key,
             Setting::RememberCertificates(remember) => self.remember_certificates = remember,
             Setting::SidebarSort(sort) => self.sidebar_sort = sort,
+            Setting::ConnectionList(mode) => self.connection_list = mode,
         }
         self
     }

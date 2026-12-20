@@ -26,7 +26,9 @@ Press ⌘K, type a host name (`dc01.corp.lan`, `dc01:3390` or an IP address) and
 
 The same ⌘K palette finds open Sessions and saved Connections by name or host: Return opens or switches to one, and ⌘Return opens it in its own window. ⌥Return edits a saved Connection, or opens another Session of one already open. ⌘1 to ⌘9 and ⇧⌘[ / ⇧⌘] switch Tabs, ⌘W disconnects one, and ⌃⌘F goes full screen. Drag a Tab off the tab row, or choose Move to new window, to give a Session its own window; Move to main window or dragging it back onto the tab row makes it a Tab again.
 
-Save servers with + at the foot of the sidebar (New connection, New group). Clicking a Connection signs in with its Credential, or asks for a username and password when it is set to "Ask each time". Right-click a Connection or Group for Edit, Duplicate, Move to group, Rename and Delete, or drag Connections between Groups and Groups into a new order. ⌃⌘S hides the sidebar.
+Settings (⌘,) → Connection list lets you keep a sidebar or browse on demand. Click the sidebar button or press ⌃⌘S to show or hide Connections. In full screen the list always opens over the desktop. Filter by name, host or Group, then use the arrow keys and Return. The list opens a Tab by default. ⌥-click opens another Tab for the same Connection.
+
+Use + beside Connections to add a Connection or Group. Clicking a Connection signs in with its Credential, or asks for a username and password when it is set to "Ask each time". Right-click a Connection or Group for Edit, Duplicate, Move to group, Rename and Delete. Clear the filter to drag Connections between Groups. Switch A to Z to Custom to reorder Groups and Connections.
 
 A Credential is a named username and password that any number of Connections share. When a password changes, change it once under Credentials, or type the new one where the failed sign-in asks for it, and every Connection using that Credential signs in with it.
 
@@ -36,7 +38,7 @@ When a server's certificate doesn't come from an authority the Mac trusts, Bezel
 
 When the network drops, the desktop dims with "Reconnecting…" and Bezel tries to bring the same Windows session back for about 30 seconds before offering a Reconnect button.
 
-Settings (⌘,) has Appearance (System, Light, Dark), the ⌘ key, whether "Remember this certificate" starts ticked, and Open data folder.
+Settings (⌘,) opens in the Main window. Changes save immediately. Click a Tab to switch Sessions, or use Back, Escape or ⌘W to return to the previous Tab without disconnecting.
 
 ## Files
 

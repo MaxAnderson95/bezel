@@ -68,12 +68,14 @@ Run this section once per host and tick the host's column.
 - [ ] Change the account's password in Active Directory, then open a Connection using the Credential: "Sign-in failed for <Credential>" appears in the panel; Save and retry signs in and the other Connections using it sign in with the new password too.
 - [ ] Delete a Credential: the confirmation names how many Connections use it, those Connections ask each time afterwards, and its Keychain item is gone.
 - [ ] ⌃⌘S hides and shows the sidebar, with the desktop focused and without.
+- [ ] Set Connection list to On demand, relaunch, and open the list with ⌃⌘S and with the title bar button. Filter by Group or host, use arrows and Return to switch Sessions, and check the remote size stays unchanged. Repeat in full screen. Switch back to Sidebar.
 - [ ] Hand-edit `bezel.toml` (add a key Bezel doesn't know to a Connection, then break the file): the unknown key survives an edit in Bezel; the broken file shows its line and Open data folder and is not overwritten.
 
 ## Tabs, Session windows and the palette
 
 - [ ] From launch, without the mouse: ⌘K, type a saved Connection, Return opens it in a Tab; repeat until five Sessions are open, using ⌥Return on an open one for a second Session, a typed host for a New host, and ⌘Return for one in a Session window. ⌘1 to ⌘9 and ⇧⌘[ / ⇧⌘] switch Tabs; ⌘W closes the current one.
 - [ ] Choosing an open Connection in the sidebar or the palette switches to its Tab or Session window; ⌥-click in the sidebar opens another Session.
+- [ ] Open enough Tabs to overflow the strip, narrow the window, press ⌘9 and check the last Tab comes into view. Choose the first Tab from Show all tabs. Switch between two sign-in forms and check each keeps its own fields.
 - [ ] Drag a Tab down off the tab row: it becomes a Session window under the pointer, still connected (no "Connecting…", the remote desktop keeps its state). Move to new window in the Tab's context menu and the tab row's actions does the same.
 - [ ] Drag Tabs left and right, including the active Tab: the order changes without reconnecting. Escape during reorder or tear-out keeps the Tab in its original place. The only Tab can also tear out.
 - [ ] In a Session window: the title bar shows the name, the status line appears on hover, Send Ctrl+Alt+Del reaches Windows, and Move to main window makes it the last Tab, still connected.

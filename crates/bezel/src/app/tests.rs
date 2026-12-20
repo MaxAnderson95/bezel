@@ -742,7 +742,7 @@ fn pickers_offer_menus_rune_shows_and_set_what_is_picked() {
         panic!()
     };
     assert_eq!((&form.group, &form.credential), (&Some("g_files".into()), &None));
-    pick(&mut rt, "connection-group", "None");
+    pick(&mut rt, "connection-group", "Ungrouped");
     pick(&mut rt, "connection-credential", "Domain admin");
     let Some(Sheet::Connection(form)) = &rt.state.sheet else {
         panic!()
@@ -1074,7 +1074,7 @@ fn the_empty_panel_connects_to_a_new_host_from_its_field() {
     rt.frame(0.0);
     press(&mut rt, "palette-input");
     typed(&mut rt, "10.0.0.5");
-    assert!(rt.find("palette-row-0").is_some(), "matches show under the field");
+    assert!(rt.find("palette-new-host").is_some(), "matches show under the field");
     enter(&mut rt, Mods::default());
     let tab = rt.state.active.expect("a Tab");
     assert_eq!(rt.state.session(tab).unwrap().to.name, "10.0.0.5");
@@ -1090,6 +1090,12 @@ fn full_screen_hides_the_sidebar_and_tab_row_until_the_top_edge() {
     rt.frame(0.0);
     assert!(rt.find("sidebar-column").is_none());
     assert!(rt.find("tabs").is_none());
+    let mut show = command('s');
+    show.mods.ctrl = true;
+    shortcut(&mut rt, show);
+    assert!(rt.find("connection-overlay").is_some());
+    press(&mut rt, "list-close");
+    assert!(rt.find("connection-overlay").is_none());
     let (x, y) = rt.find("reveal-edge").expect("the top edge");
     rt.pointer_move(x, y);
     rt.frame(1.0 / 60.0);
@@ -1097,6 +1103,154 @@ fn full_screen_hides_the_sidebar_and_tab_row_until_the_top_edge() {
     rt.pointer_move(x, 400.0);
     rt.frame(1.0 / 60.0);
     assert!(rt.find("tabs").is_none());
+}
+
+#[test]
+fn on_demand_connections_filter_and_switch_without_resizing_the_desktop() {
+    use bezel_core::library::ConnectionList;
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let a = live_tab(&mut bezel, "n_dc01", None, 701);
+    let b = live_tab(&mut bezel, "n_dc02", None, 702);
+    bezel.on_engine(701, connected());
+    bezel.on_engine(702, connected());
+    let mut rt = Runtime::new(bezel, crate::view::view, (800.0, 500.0), Env::new(false, 1.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let pinned = rt.state.area_of(Window::Main).unwrap();
+    shortcut(&mut rt, command(','));
+    rt.state.set_setting(Setting::ConnectionList(ConnectionList::OnDemand));
+    settle(&mut rt, |b| {
+        snapshot(b).settings.connection_list == ConnectionList::OnDemand
+    });
+    assert_eq!(
+        rt.state.area_of(Window::Main),
+        Some(pinned),
+        "Settings didn't resize the Session"
+    );
+    press(&mut rt, "settings-back");
+    assert!(!rt.state.settings.open, "Back leaves the page");
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+    }
+    let full = rt.state.area_of(Window::Main).unwrap();
+    assert!(
+        full.width > pinned.width,
+        "{full:?} after {pinned:?}, layout: {:?}",
+        rt.presented("area")
+    );
+    assert!(rt.find("sidebar-column").is_none());
+    press(&mut rt, "sidebar-toggle");
+    typed(&mut rt, "InfRA");
+    assert_eq!(rt.state.list.filter.text, "InfRA");
+    assert!(rt.find("n_dc01").is_some() && rt.find("n_lab").is_none());
+    assert_eq!(rt.state.area_of(Window::Main), Some(full));
+    enter(&mut rt, Mods::default());
+    assert_eq!(rt.state.active, Some(a));
+    assert!(!rt.state.list.overlay);
+    assert_eq!(rt.state.tabs().map(|s| s.id).collect::<Vec<_>>(), [a, b]);
+    assert_eq!(engine(&rt.state, a), 701);
+    assert_eq!(
+        Store_::open(library_file(&_alive), MemorySecrets::default())
+            .unwrap()
+            .snapshot()
+            .settings
+            .connection_list,
+        ConnectionList::OnDemand
+    );
+    let mut show = command('s');
+    show.mods.ctrl = true;
+    shortcut(&mut rt, show);
+    typed(&mut rt, "127.0");
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    enter(&mut rt, Mods::default());
+    assert_eq!(rt.state.active, Some(b));
+    assert_eq!(rt.state.area_of(Window::Main), Some(full));
+}
+
+#[test]
+fn a_crowded_strip_reveals_the_keyboard_selection_and_menu_moves_keep_the_engine() {
+    use rune::PhysicalKeyCode as K;
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let ids: Vec<_> = (701..714)
+        .map(|engine| {
+            let id = live_tab(&mut bezel, "n_dc01", None, engine);
+            bezel.on_engine(engine, connected());
+            id
+        })
+        .collect();
+    bezel.activate(ids[0]);
+    let mut rt = Runtime::new(bezel, crate::view::view, (640.0, 420.0), Env::new(false, 2.0));
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("all-tabs").is_some());
+    let last = ids[12];
+    rt.physical_input(physical(K::Digit9, command('9').mods));
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.active, Some(last));
+    let visible = |rt: &Runtime<Bezel>, id| {
+        let ([x, _, width, _], _) = rt.presented("tabs-scroll").unwrap();
+        let (center, _) = rt.find(&format!("t-{id}")).unwrap();
+        assert!(
+            (x..x + width).contains(&center),
+            "tab center {center} outside {x} + {width}"
+        );
+    };
+    visible(&rt, last);
+    press(&mut rt, "all-tabs");
+    rt.resolve_popup(Some(&ids[0].to_string())).unwrap();
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    visible(&rt, ids[0]);
+    rt.set_viewport((1024.0, 680.0), 1.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let area = rt.state.area_of(Window::Main).unwrap();
+    assert!(area.width > 700.0 && area.scale == 1.0);
+    let (x, y) = rt.find(&format!("t-{}", ids[0])).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(0.0);
+    rt.resolve_popup(Some("window")).unwrap();
+    assert!(!rt.state.session(ids[0]).unwrap().place.is_tab());
+    rt.state.here.window = Window::Session(ids[0]);
+    let mut rt = Runtime::new(rt.state, crate::view::view, (640.0, 420.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, &format!("more-{}", ids[0]));
+    rt.resolve_popup(Some("move")).unwrap();
+    assert_eq!(rt.state.active, Some(ids[0]));
+    assert_eq!(rt.state.tabs().last().unwrap().id, ids[0]);
+    assert_eq!(engine(&rt.state, ids[0]), 701);
+}
+
+#[test]
+fn switching_while_signing_in_preserves_each_form_and_last_close_returns_to_typing() {
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let a = bezel.open_host(Address::parse("127.0.0.1:1").unwrap(), Opening::Tab);
+    let mut rt = Runtime::new(bezel, crate::view::view, (640.0, 420.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    typed(&mut rt, "alice");
+    press(&mut rt, "n_lab");
+    typed(&mut rt, "bob");
+    let b = rt.state.active.unwrap();
+    assert_ne!(a, b);
+    press(&mut rt, &format!("t-{a}"));
+    assert_eq!(rt.state.active, Some(a));
+    assert!(matches!(screen(&rt.state, a), Screen::SignIn(s) if s.username.text == "alice"));
+    assert!(matches!(screen(&rt.state, b), Screen::SignIn(s) if s.username.text == "bob"));
+    shortcut(&mut rt, command('w'));
+    shortcut(&mut rt, command('w'));
+    typed(&mut rt, "localhost");
+    assert_eq!(rt.state.here.palette.query.text, "localhost");
 }
 
 #[test]
@@ -1226,10 +1380,10 @@ fn the_empty_connect_box_chooses_nothing_it_does_not_show() {
         key: Key::Enter,
         mods: Mods::default(),
     };
-    assert!(!bezel.palette_key(&enter));
+    assert!(!bezel.palette_key(&enter, &mut Tx::default()));
     assert!(bezel.sessions.is_empty());
     bezel.here.palette.query = TextEdit::new("dc01");
-    assert!(bezel.palette_key(&enter));
+    assert!(bezel.palette_key(&enter, &mut Tx::default()));
     assert_eq!(bezel.sessions.len(), 1);
 }
 
@@ -1479,6 +1633,66 @@ fn a_session_that_ended_reconnects_as_it_signed_in_and_stays_muted() {
 }
 
 #[test]
+fn settings_replaces_the_desktop_and_returns_to_live_tabs_without_closing_them() {
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    let first = live_tab(&mut bezel, "n_dc01", None, 701);
+    let second = live_tab(&mut bezel, "n_dc02", None, 702);
+    bezel.on_engine(701, connected());
+    bezel.on_engine(702, connected());
+    let mut rt = Runtime::new(bezel, crate::view::view, (900.0, 600.0), Env::new(false, 1.0));
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    hold_shift(&mut rt.state, second);
+    shortcut(&mut rt, command(','));
+    assert!(!holds_keys(&mut rt.state, second));
+    assert!(rt.find("settings-page").is_some() && rt.state.sheet.is_none());
+    assert!(rt.find("tab-actions").is_none() && rt.find("area").is_none());
+    assert_eq!(rt.state.current(), None);
+    shortcut(&mut rt, command('w'));
+    assert_eq!(rt.state.current(), Some(second));
+    assert!(rt.find(&crate::view::desktop_key(second)).is_some());
+    press(&mut rt, "sidebar-settings");
+    press(&mut rt, &format!("t-{first}"));
+    assert_eq!(rt.state.current(), Some(first));
+    shortcut(&mut rt, command(','));
+    shortcut(
+        &mut rt,
+        KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        },
+    );
+    assert_eq!(rt.state.current(), Some(first));
+    rt.physical_input(physical(rune::PhysicalKeyCode::Digit2, command('2').mods));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.current(), Some(second), "the desktop has keyboard focus again");
+    assert_eq!(rt.state.tabs().map(|s| s.id).collect::<Vec<_>>(), [first, second]);
+    assert_eq!((engine(&rt.state, first), engine(&rt.state, second)), (701, 702));
+}
+
+#[test]
+fn settings_can_open_the_palette_with_no_tabs_and_returns_to_the_connect_box() {
+    let Fixture { bezel, _alive, .. } = fixture();
+    let mut rt = Runtime::new(bezel, crate::view::view, (640.0, 420.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    shortcut(&mut rt, command(','));
+    shortcut(&mut rt, command('k'));
+    assert!(rt.find("palette").is_some() && rt.find("connect-box").is_none());
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.settings.open && !rt.state.here.palette.open);
+    press(&mut rt, "settings-back");
+    typed(&mut rt, "localhost");
+    assert_eq!(rt.state.here.palette.query.text, "localhost");
+}
+
+#[test]
 fn settings_changes_show_at_once_persist_and_reach_live_sessions() {
     let Fixture { bezel, _alive, .. } = fixture();
     let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
@@ -1488,10 +1702,9 @@ fn settings_changes_show_at_once_persist_and_reach_live_sessions() {
     assert!(rt.find("settings-appearance").is_some(), "⌘, opens Settings");
     rt.state.set_setting(Setting::Appearance(Appearance::Dark));
     rt.state.set_setting(Setting::CommandKey(CommandKey::WindowsKey));
-    let Some(Sheet::Settings(sheet)) = &rt.state.sheet else {
-        panic!("the Settings sheet")
-    };
-    let shown = sheet.shown(snapshot(&rt.state).settings);
+    rt.state.close_settings();
+    rt.state.open_settings();
+    let shown = rt.state.settings.shown(snapshot(&rt.state).settings);
     assert_eq!(
         (shown.appearance, shown.command_key),
         (Appearance::Dark, CommandKey::WindowsKey),
@@ -1516,14 +1729,13 @@ fn settings_changes_show_at_once_persist_and_reach_live_sessions() {
     // A refused change goes back to what is on disk, and says so.
     block_saves(&_alive);
     rt.state.set_setting(Setting::RememberCertificates(true));
-    wait_until(
-        &mut rt.state,
-        |b| matches!(&b.sheet, Some(Sheet::Settings(sheet)) if sheet.error.is_some()),
+    wait_until(&mut rt.state, |b| b.settings.error.is_some());
+    assert!(
+        !rt.state
+            .settings
+            .shown(snapshot(&rt.state).settings)
+            .remember_certificates
     );
-    let Some(Sheet::Settings(sheet)) = &rt.state.sheet else {
-        panic!("the Settings sheet")
-    };
-    assert!(!sheet.shown(snapshot(&rt.state).settings).remember_certificates);
 }
 
 #[test]
@@ -1540,8 +1752,8 @@ fn command_comma_on_the_desktop_opens_settings_and_command_q_taps_no_windows_key
     let mut taken = false;
     rt.update(|s, tx| taken = s.physical(id, &physical(K::SuperLeft, Mods::default()), tx));
     rt.update(|s, tx| taken &= s.physical(id, &physical(K::Comma, command), tx));
-    assert!(taken && matches!(rt.state.sheet, Some(Sheet::Settings(_))));
-    rt.state.close_sheet();
+    assert!(taken && rt.state.settings.open);
+    rt.state.close_settings();
     // ⌘ let go, then down again for ⌘Q, whose Q the app menu takes before the desktop.
     let Screen::Live(live) = screen_mut(&mut rt.state, id) else {
         panic!()
@@ -1599,9 +1811,6 @@ fn open_data_folder_makes_the_folder_first_and_says_when_it_cannot() {
     std::fs::write(&file, "").unwrap();
     bezel.open_settings();
     bezel.open_folder(file.join("Bezel"));
-    wait_until(
-        &mut bezel,
-        |b| matches!(&b.sheet, Some(Sheet::Settings(s)) if s.error.is_some()),
-    );
+    wait_until(&mut bezel, |b| b.settings.error.is_some());
     assert!(bezel.data_folder.is_none());
 }

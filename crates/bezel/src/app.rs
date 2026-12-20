@@ -22,7 +22,7 @@ use rune_kit::shell::TabDragState;
 
 use crate::keychain::Keychain;
 use crate::keymap::{self, Translated};
-use crate::manage::{Delete, Dragging, Sheet};
+use crate::manage::{Delete, Dragging, SettingsPage, Sheet};
 use crate::platform;
 use crate::store::{Loaded, Reply, RequestId, Store};
 use crate::windows::{Alarm, Here, Home, Window};
@@ -48,7 +48,8 @@ pub struct Bezel {
     pub(crate) areas: Vec<(Window, View)>,
     /// A problem saving the Library, shown until dismissed.
     pub notice: Option<String>,
-    pub sidebar: bool,
+    pub list: crate::sidebar::Browser,
+    pub settings: SettingsPage,
     pub sheet: Option<Sheet>,
     /// A destructive choice waiting for confirmation, over any sheet.
     pub deleting: Option<Delete>,
@@ -394,7 +395,8 @@ impl Bezel {
             active: None,
             areas: Vec::new(),
             notice: None,
-            sidebar: true,
+            list: Default::default(),
+            settings: SettingsPage::default(),
             sheet: None,
             deleting: None,
             dragging: None,
@@ -550,11 +552,12 @@ impl Bezel {
         }
     }
 
-    /// Says why the data folder can't be shown: in the Settings sheet when it is open.
+    /// A folder operation can finish after the user has left Settings.
     fn folder_failed(&mut self, message: String) {
-        match &mut self.sheet {
-            Some(Sheet::Settings(sheet)) => sheet.error = Some(message),
-            _ => self.notice = Some(message),
+        if self.settings.open {
+            self.settings.error = Some(message);
+        } else {
+            self.notice = Some(message);
         }
     }
 
@@ -582,6 +585,7 @@ impl Bezel {
     /// The Session this window shows: the Main window's Tab, or a Session window's own.
     pub fn current(&self) -> Option<SessionId> {
         match self.here.window {
+            Window::Main if self.settings.open => None,
             Window::Main => self.active,
             Window::Session(id) => Some(id),
         }
@@ -632,13 +636,20 @@ impl Bezel {
     fn on_saved(&mut self, id: RequestId, snapshot: Snapshot, error: Option<String>) {
         // A refused change can still bring news from disk, such as a certificate another
         // Bezel remembered, which the next Session must expect, and every open form follows it.
+        if self
+            .library
+            .ready()
+            .is_some_and(|old| old.settings.connection_list != snapshot.settings.connection_list)
+        {
+            self.list.reset();
+        }
         self.library = Library::Ready(snapshot);
         self.follow_library();
         self.follow_command_key();
         if let Some(session) = self.sessions.iter().find(|s| s.awaits(id)).map(|s| s.id) {
             return self.on_session_saved(session, id, error);
         }
-        if self.on_sheet_saved(id, error.as_deref()) {
+        if self.on_management_saved(id, error.as_deref()) {
             return;
         }
         if let Some(e) = error {
@@ -837,6 +848,7 @@ impl Bezel {
     /// Switches to the Connection's Session if one is open, or opens one, signing in silently
     /// when it has a Credential. With `another`, opens one regardless.
     pub fn open(&mut self, connection: &ConnectionId, opening: Opening, another: bool) {
+        self.list.dismiss();
         let Some(snapshot) = self.library.ready() else { return };
         let Some(found) = snapshot.connection(connection) else {
             return;
@@ -912,6 +924,7 @@ impl Bezel {
 
     /// Brings the Session to the front: its Tab in the Main window, or its Session window.
     pub fn reveal(&mut self, id: SessionId) {
+        self.list.dismiss();
         let Some(session) = self.session(id) else { return };
         match &session.place {
             Place::Tab => {
@@ -924,6 +937,7 @@ impl Bezel {
 
     /// Makes the Tab the Main window's current one, sized to the Main window's area.
     pub fn activate(&mut self, id: SessionId) {
+        self.close_settings();
         // The outgoing Tab's desktop leaves the tree, so its key releases never arrive.
         if let Some(old) = self.active.filter(|old| *old != id) {
             self.release_keys(old);
@@ -1387,10 +1401,6 @@ impl Bezel {
         tx.toggle_full_screen();
     }
 
-    pub fn toggle_sidebar(&mut self) {
-        self.sidebar = !self.sidebar;
-    }
-
     /// The window's content area was laid out: the Session it shows fills it.
     pub fn layout_area(&mut self, rect: [f32; 4], tx: &mut Tx) {
         let view = View {
@@ -1456,6 +1466,7 @@ impl Bezel {
     pub(crate) fn shortcut(&mut self, shortcut: Shortcut, tx: &mut Tx) -> bool {
         match shortcut {
             Shortcut::Palette => self.open_palette(tx),
+            Shortcut::Close if self.here.window == Window::Main && self.settings.open => self.close_settings(),
             Shortcut::Close => match self.current() {
                 Some(id) => self.close(id),
                 None => return false,
@@ -1500,6 +1511,17 @@ impl Bezel {
         let mods = event.mods;
         // With ⌃ held the key may arrive as its control character (⌃S is U+0013, ⌃F U+0006).
         let shortcut = match event.key {
+            Key::Escape
+                if self.here.window == Window::Main
+                    && self.settings.open
+                    && self.sheet.is_none()
+                    && self.deleting.is_none()
+                    && !self.here.palette.open
+                    && !self.list.overlay
+                    && !self.quitting =>
+            {
+                Shortcut::Close
+            }
             Key::Command('s' | '\u{13}') if mods.ctrl && !mods.shift && !mods.alt => Shortcut::Sidebar,
             Key::Command('f' | '\u{6}') if mods.ctrl && !mods.shift && !mods.alt => Shortcut::FullScreen,
             Key::Command('k' | 't') if !mods.ctrl && !mods.shift && !mods.alt => Shortcut::Palette,

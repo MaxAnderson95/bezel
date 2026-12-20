@@ -3,6 +3,27 @@
 
 use std::path::PathBuf;
 
+/// Rune computes Drag::screen_point from the last window origin and the event's local
+/// position. While moving that very window, the two can be a frame apart. Read the pointer
+/// independently, flipping AppKit's bottom-left origin to winit's top-left one.
+#[cfg(target_os = "macos")]
+pub fn drag_point(_: &rune::Drag, scale: f64) -> Option<(i32, i32)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+
+    let primary = NSScreen::screens(MainThreadMarker::new()?).firstObject()?;
+    let p = NSEvent::mouseLocation();
+    Some((
+        (p.x * scale).round() as i32,
+        ((primary.frame().size.height - p.y) * scale).round() as i32,
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn drag_point(drag: &rune::Drag, _: f64) -> Option<(i32, i32)> {
+    drag.screen_point()
+}
+
 fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
