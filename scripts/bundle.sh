@@ -3,6 +3,8 @@
 # elsewhere (the release workflow's Apple silicon build), that file goes into the app instead and
 # nothing is built. CODESIGN_IDENTITY names the signing identity; the default, -, signs ad hoc for
 # running on this Mac. The hardened runtime is always on, as notarization requires.
+# APP_VERSION sets CFBundleShortVersionString and must be MAJOR.MINOR.PATCH; it defaults to the
+# bezel crate's version without any prerelease suffix. CFBundleVersion is the UTC build time.
 set -eu
 cd "$(dirname "$0")/.."
 binary=${BEZEL_BINARY:-}
@@ -16,7 +18,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/bezel.new"
 mv -f "$app/Contents/MacOS/bezel.new" "$app/Contents/MacOS/bezel"
 cp assets/Bezel.icns "$app/Contents/Resources/Bezel.icns"
-version=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"name":"bezel","version":"\([^"]*\)".*/\1/p')
+version=${APP_VERSION:-}
+if [ -z "$version" ]; then
+  version=$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"name":"bezel","version":"\([^"]*\)".*/\1/p')
+  version=${version%%-*}
+fi
+build=$(date -u +%Y%m%d%H%M%S)
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,7 +35,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Bezel</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
-  <key>CFBundleVersion</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${build}</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

@@ -42,7 +42,7 @@ Views use `rune-kit` components and `rune-theme-opencode` tokens only: no colour
 
 ## Release signing
 
-`.github/workflows/release.yaml` builds Bezel.app on a tag, signs it with Developer ID through `scripts/bundle.sh` (`CODESIGN_IDENTITY`, hardened runtime, secure timestamp), notarizes and staples it, and checks it with `spctl` before zipping. `scripts/bundle.sh` is the only place that signs; without `CODESIGN_IDENTITY` it signs ad hoc, still with the hardened runtime. The Windows executable is unsigned. The macOS job stops before building unless the repository has:
+`.github/workflows/release.yaml` runs on an annotated `vX.Y.Z` tag that matches the Cargo.toml version. It builds Bezel.app, signs it with Developer ID through `scripts/bundle.sh` (`CODESIGN_IDENTITY`, hardened runtime, secure timestamp), notarizes and staples it, and checks it with `spctl` before zipping. `scripts/bundle.sh` is the only place that signs; without `CODESIGN_IDENTITY` it signs ad hoc, still with the hardened runtime. It writes `APP_VERSION` (the tag's version without a prerelease suffix; locally the Cargo version) to `CFBundleShortVersionString` and the UTC build time (`YYYYMMDDHHMMSS`) to `CFBundleVersion`. The release has `Bezel-<tag>-macos-arm64.zip`, `Bezel-<tag>-windows-x64.zip` (unsigned `bezel.exe`), `SHA256SUMS` and generated notes. The macOS job stops before building unless the repository has:
 
 | Kind | Name | Contents |
 |---|---|---|

@@ -13,7 +13,7 @@ Bezel is a small, fast RDP client for connecting from a Mac to Windows machines.
 
 ## Non-goals for v1
 
-File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitors per Session, shared Mac folders, printers, smart cards, Azure Virtual Desktop or Entra ID sign-in, Kerberos single sign-on from Mac tickets, KDC proxy, Windows or Linux releases, signed or notarized builds, auto-update, restoring Sessions at launch, per-Connection display or device settings.
+File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitors per Session, shared Mac folders, printers, smart cards, Azure Virtual Desktop or Entra ID sign-in, Kerberos single sign-on from Mac tickets, KDC proxy, Windows or Linux releases, auto-update, restoring Sessions at launch, per-Connection display or device settings.
 
 ## Experience
 
