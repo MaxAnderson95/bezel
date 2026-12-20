@@ -1,0 +1,58 @@
+# Publishes https://bezel.maxanderson.tech: everything in site/, plus the latest release's appcast.xml at
+# /updates/macos/appcast.xml, the SUFeedURL every installed copy of Bezel polls. The release workflow dispatches
+# this on main after publishing a stable release. GitHub Pages only serves deployments from main, so a run on any
+# other ref is skipped rather than deployed.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - .github/workflows/pages.yaml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          cp -R site _site
+          mkdir -p _site/updates/macos
+          # Fail on a lookup error rather than deploy a site without the feed.
+          assets="$(gh release view --json assets --jq '.assets[].name')"
+          if grep -qx appcast.xml <<<"$assets"; then
+            gh release download --pattern appcast.xml --output _site/updates/macos/appcast.xml
+          else
+            echo "::notice::The latest release has no appcast.xml yet, so the site has no update feed"
+          fi
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

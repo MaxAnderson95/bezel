@@ -25,6 +25,7 @@ use crate::keymap::{self, Translated};
 use crate::manage::{Delete, Dragging, SettingsPage, Sheet};
 use crate::platform;
 use crate::store::{Loaded, Reply, RequestId, Store};
+use crate::updater::{Updater, Updates};
 use crate::windows::{Alarm, Here, Home, Window};
 
 pub struct Bezel {
@@ -75,6 +76,9 @@ pub struct Bezel {
     to_mac: Option<String>,
     /// The data folder, made and waiting to be shown in Finder.
     data_folder: Option<PathBuf>,
+    pub(crate) updater: Updater,
+    /// What Sparkle last said, `None` while Bezel doesn't update itself.
+    pub updates: Option<Updates>,
 }
 
 /// Bezel's watch on the Mac's clipboard while a Session is live to share it.
@@ -414,6 +418,8 @@ impl Bezel {
             pasteboard: Pasteboard::default(),
             to_mac: None,
             data_folder: None,
+            updater: Updater::default(),
+            updates: None,
         }
     }
 
@@ -445,6 +451,7 @@ impl Bezel {
         if self.drain() {
             self.changed();
         }
+        self.follow_updates();
         self.share_clipboard(tx);
         self.show_data_folder(tx);
         self.title_window(tx);
@@ -472,6 +479,18 @@ impl Bezel {
             }
         }
         changed
+    }
+
+    /// A live Session holds the keyboard, so while one is open a scheduled update waits as a
+    /// reminder instead of an alert.
+    fn follow_updates(&mut self) {
+        let busy = self.sessions.iter().any(|s| s.live().is_some());
+        if let Some(updates) = self.updater.poll(&self.alarm, busy)
+            && self.updates.as_ref() != Some(&updates)
+        {
+            self.updates = Some(updates);
+            self.changed();
+        }
     }
 
     /// Copies what a Session copied to the Mac's clipboard, and while any Session is live,

@@ -18,7 +18,11 @@ scripts/bundle.sh
 open target/release/Bezel.app
 ```
 
-`scripts/bundle.sh` builds a release binary and wraps it in `Bezel.app` with its icon, signed ad hoc for this Mac. Set `CODESIGN_IDENTITY` to sign with one of your own identities instead. `cargo run -p bezel` runs it without a bundle.
+`scripts/bundle.sh` builds a release binary and wraps it in `Bezel.app` with its icon and Sparkle, signed ad hoc for this Mac. Set `CODESIGN_IDENTITY` to sign with one of your own identities instead. `cargo run -p bezel` runs it without a bundle. The first macOS build downloads Sparkle 2.11.0 into `target/sparkle`.
+
+## Updates
+
+Bezel.app updates itself with [Sparkle](https://sparkle-project.org). It checks for a new release once a day and asks before installing one; while a Session is open, or when an update arrives while you are working in another app, the tab row shows "Update to X.Y.Z" instead of interrupting. Bezel → Check for Updates… looks now, and Settings → Updates has the installed version, Check Now, and switches for automatic checks and for installing updates automatically when Bezel quits. Copies built before the first release with Sparkle don't update themselves; install that release by hand once.
 
 ## Use
 

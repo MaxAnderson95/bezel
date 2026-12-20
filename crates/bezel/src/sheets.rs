@@ -699,6 +699,51 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
             folder,
         )],
     );
+    let updates = s.updates.as_ref().map(|updates| {
+        let check = Button::new("Check Now")
+            .disabled(!updates.can_check)
+            .on_press(|s: &mut Bezel| s.updater.check_now())
+            .build(k)
+            .key("settings-check");
+        let checks = updates.checks_automatically;
+        let auto_check = Switch::new(checks)
+            .label("Check automatically")
+            .hide_label()
+            .on_toggle(move |s: &mut Bezel| s.updater.set_checks_automatically(!checks))
+            .build(k)
+            .key("settings-auto-check");
+        let installs = updates.installs_automatically;
+        let auto_install = Switch::new(installs)
+            .label("Install automatically")
+            .hide_label()
+            .disabled(!checks)
+            .on_toggle(move |s: &mut Bezel| s.updater.set_installs_automatically(!installs))
+            .build(k)
+            .key("settings-auto-install");
+        let installed = match &updates.pending {
+            Some(pending) => format!("Bezel {} is installed. {pending} is ready to install.", updates.version),
+            None => format!("Bezel {} is installed.", updates.version),
+        };
+        settings_section(
+            k,
+            "Updates",
+            [
+                setting("settings-check-row", "Version", &installed, check),
+                setting(
+                    "settings-auto-check-row",
+                    "Check automatically",
+                    "Look for a new version once a day.",
+                    auto_check,
+                ),
+                setting(
+                    "settings-auto-install-row",
+                    "Install automatically",
+                    "Download updates in the background and install them when Bezel quits.",
+                    auto_install,
+                ),
+            ],
+        )
+    });
     let back = IconButton::new(&icons::ARROW_LEFT)
         .variant(IconButtonVariant::GhostMuted)
         .label("Back")
@@ -728,7 +773,7 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
     if let Some(message) = &s.settings.error {
         page = page.child(col().w_full().px(24.0).pt(12.0).child(error(k, message)));
     }
-    let groups = col()
+    let mut groups = col()
         .w_full()
         .max_w(720.0)
         .gap(24.0)
@@ -736,6 +781,9 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
         .child(workspace)
         .child(sessions)
         .child(library);
+    if let Some(updates) = updates {
+        groups = groups.child(updates);
+    }
     page.child(
         col()
             .key("settings-scroll")
