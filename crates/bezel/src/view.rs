@@ -8,7 +8,8 @@ use bezel_core::trust::{Certificate, Fingerprint, Question};
 use bezel_rdp::{Ended, Input, MouseButton};
 use rune::{Cx, El, Phase as DragPhase, PointerButton, PopupMenu, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, Select, SelectAppearance, Spinner, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Keybind, Kit, Select, SelectAppearance, Spinner,
+    TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -31,36 +32,58 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
     let scale = cx.env().scale;
     let full = cx.is_full_screen();
     let mut layer = Vec::new();
+    sidebar::overlay(s, k, cx, &mut layer);
     sheets::sheet(s, k, &mut layer);
-    let current = s.active.and_then(|id| s.session(id));
+    let current = s.current().and_then(|id| s.session(id));
     let mut content = match current {
         Some(session) => stage(s, session, k, scale, &mut layer),
+        None if s.settings.open
+            && let Some(snapshot) = s.library.ready() =>
+        {
+            let narrow = cx.layout_with("settings-page", |rect| rect[2] < 540.0).unwrap_or(false);
+            sheets::settings(s, snapshot, k, narrow)
+        }
         None => empty(s, k),
     };
-    if let (Some(message), Some(_)) = (&s.notice, current) {
-        content = content.child(col().absolute(16.0, 16.0).w(420.0).child(notice(
-            k,
-            message,
-            "",
-            dismiss(k, Bezel::dismiss_notice),
-        )));
+    if let Some(message) = &s.notice
+        && (current.is_some() || s.settings.open)
+    {
+        content = content.child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .max_w(452.0)
+                .padding(16.0)
+                .child(notice(k, message, "", dismiss(k, Bezel::dismiss_notice))),
+        );
     }
     sheets::confirm(s, k, &mut layer);
     palette::floating(s, k, &mut layer);
     // Last, so the question is the top modal over any palette or sheet.
     quit_dialog(s, k, &mut layer);
-    let area = col()
-        .key("area")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .on_drawn_layout_tx(|s: &mut Bezel, rect, tx: &mut Tx| s.layout_area(rect, tx))
-        .child(content);
+    // Keep the desktop's last size while Settings is open. A presence spring on the area
+    // would also defer Rune's drawn-layout callback until the fade finishes.
+    let area = if s.settings.open {
+        content
+    } else {
+        col()
+            .key("area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .on_drawn_layout_tx(|s: &mut Bezel, rect, tx: &mut Tx| s.layout_area(rect, tx))
+            .child(content)
+    }
+    .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
     let mut inside = col().w_full().grow(1.0).min_h(0.0);
-    if let Some((session, live)) = current.and_then(|c| Some((c, c.live()?))) {
+    if !full && let Some((session, live)) = current.and_then(|c| Some((c, c.live()?))) {
         inside = inside.child(status_line(s, session, live, k).key("status-line").px(8.0).h(24.0));
     }
-    let panel = panel(k, inside.child(area));
+    let panel = if full {
+        inside.child(area)
+    } else {
+        panel(k, inside.child(area))
+    };
     let titlebar = tabs::titlebar(s, k, cx, &mut layer);
     let window = if full {
         let mut window = col().w_full().h_full().fill(k.c.bg_deep).child(panel);
@@ -86,7 +109,7 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
         window
     } else {
         let mut body = row().w_full().grow(1.0).min_h(0.0);
-        if s.sidebar {
+        if s.pinned() {
             body = body.child(sidebar::sidebar(s, k, cx));
         }
         body = body.child(
@@ -96,12 +119,24 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
                 .h_full()
                 .pr(8.0)
                 .pb(8.0)
-                .pl(if s.sidebar { 0.0 } else { 8.0 })
+                .pl(if s.pinned() { 0.0 } else { 8.0 })
                 .child(panel),
         );
         col().w_full().h_full().fill(k.c.bg_deep).child(titlebar).child(body)
     };
-    rune_kit::root(window, layer)
+    rune_kit::root(
+        window
+            .key(if full { "full-screen" } else { "window" })
+            .on_mount(move |s: &mut Bezel, tx: &mut Tx| {
+                if s.list.full_screen != full {
+                    s.list.full_screen = full;
+                    s.list.dismiss();
+                } else {
+                    tx.live_only();
+                }
+            }),
+        layer,
+    )
 }
 
 /// The raised, rounded panel the remote desktop sits in.
@@ -137,20 +172,22 @@ fn session_window(s: &Bezel, id: SessionId, cx: &mut Cx<Bezel>) -> El {
         .min_h(0.0)
         .on_drawn_layout_tx(|s: &mut Bezel, rect, tx: &mut Tx| s.layout_area(rect, tx))
         .child(content);
-    let window = col()
-        .w_full()
-        .h_full()
-        .fill(k.c.bg_deep)
-        .child(tabs::session_title_bar(s, session, k, cx.titlebar_inset()))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .px(6.0)
-                .pb(6.0)
-                .child(panel(k, area)),
-        );
+    let mut window = col().w_full().h_full().fill(k.c.bg_deep);
+    if cx.is_full_screen() {
+        window = window.child(area);
+    } else {
+        window = window
+            .child(tabs::session_title_bar(s, session, k, cx.titlebar_inset()))
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .px(6.0)
+                    .pb(6.0)
+                    .child(panel(k, area)),
+            );
+    }
     rune_kit::root(window, layer)
 }
 
@@ -158,10 +195,7 @@ fn session_window(s: &Bezel, id: SessionId, cx: &mut Cx<Bezel>) -> El {
 fn stage(s: &Bezel, session: &Session, k: &Kit, scale: f32, layer: &mut Vec<El>) -> El {
     let id = session.id;
     let shown = match &session.screen {
-        Screen::SignIn(sign_in) => {
-            sign_in_dialog(s, session, sign_in, k, layer);
-            el()
-        }
+        Screen::SignIn(sign_in) => sign_in_card(s, session, sign_in, k),
         Screen::Unlocking(_) => connecting(k, &session.to.name),
         Screen::Retry(retry) => retry_card(s, session, retry, k),
         Screen::Live(live) => {
@@ -170,21 +204,23 @@ fn stage(s: &Bezel, session: &Session, k: &Kit, scale: f32, layer: &mut Vec<El>)
             }
             desktop(s, session, live, k, scale)
         }
-        Screen::Ended(ended) => col()
-            .w_full()
-            .h_full()
-            .center()
-            .padding(24.0)
-            .child(col().w_full().max_w(560.0).child(ended_card(Some(id), ended, k))),
+        Screen::Ended(ended) => session_card(k, ended_card(id, ended, k)),
     };
     let mut stage = col().w_full().h_full().child(shown);
     if let Some(message) = &session.notice {
-        stage = stage.child(col().absolute(16.0, 16.0).w(420.0).child(notice(
-            k,
-            message,
-            "",
-            dismiss(k, move |s: &mut Bezel| s.dismiss_session_notice(id)),
-        )));
+        stage = stage.child(
+            col()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .max_w(452.0)
+                .padding(16.0)
+                .child(notice(
+                    k,
+                    message,
+                    "",
+                    dismiss(k, move |s: &mut Bezel| s.dismiss_session_notice(id)),
+                )),
+        );
     }
     stage
 }
@@ -192,44 +228,85 @@ fn stage(s: &Bezel, session: &Session, k: &Kit, scale: f32, layer: &mut Vec<El>)
 /// The status line: host, username, the live remote size, and "Trusted" when the certificate
 /// was verified.
 pub fn status_line(s: &Bezel, session: &Session, live: &Live, k: &Kit) -> El {
-    let (dot, state) = match live.state {
+    let state = match live.state {
         Phase::Connected { width, height } => {
             let retina = s.area_of(s.here.window).is_some_and(|a| a.scale > 1.0);
-            (
-                k.c.success.icon,
-                format!("{width} × {height}{}", if retina { " Retina" } else { "" }),
-            )
+            format!("{width} × {height}{}", if retina { " Retina" } else { "" })
         }
-        Phase::Connecting => (k.c.warning.icon, "Connecting…".into()),
-        Phase::Reconnecting => (k.c.warning.icon, "Reconnecting…".into()),
+        Phase::Connecting => "Connecting…".into(),
+        Phase::Reconnecting => "Reconnecting…".into(),
     };
+    let compact = s.area_of(s.here.window).is_some_and(|a| a.width < 560.0) || s.here.window != Window::Main;
     let mut line = row()
-        .gap(12.0)
+        .gap(8.0)
         .center_y()
-        .child(el().size(8.0, 8.0).radius(4.0).fill(dot).a11y_hidden())
         .child(
             text(format!("{}:{}", session.to.address.host, session.to.address.port))
                 .font(k.ty.mono)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         )
-        .child(text(live.username.clone()).font(k.ty.ui).color(k.c.text_muted))
-        .child(text(state).font(k.ty.ui).color(k.c.text_muted));
+        .child(el().w(1.0).h(12.0).fill(k.c.border_base))
+        .child(
+            text(live.username.clone())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .child(text(state).font(k.ty.text_xsmall).color(k.c.text_muted));
     if matches!(live.state, Phase::Connected { .. }) && live.trust == Trust::Verified {
+        let shield = icon(&icons::SHIELD, 16.0).color(k.c.icon_muted).label("Trusted");
         line = line.child(
             row()
                 .gap(4.0)
                 .center_y()
-                .child(icon(&icons::SHIELD, 16.0).color(k.c.icon_muted))
-                .child(text("Trusted").font(k.ty.ui).color(k.c.text_muted)),
+                .child(shield)
+                .children((!compact).then(|| text("Trusted").font(k.ty.text_xsmall).color(k.c.text_muted))),
         );
     }
     line
 }
 
-/// The Main window's panel with no Tab: the palette's field inline, and on first run a way
-/// to add a Connection.
+/// The Main window's panel with no Tab: connect inline or save a Connection.
 fn empty(s: &Bezel, k: &Kit) -> El {
-    let mut column = col().w_full().max_w(440.0).gap(12.0).child(palette::inline(s, k));
+    let typing = !s.here.palette.query.text.trim().is_empty();
+    let mark = el()
+        .size(32.0, 32.0)
+        .center()
+        .radius(k.radius.lg)
+        .fill(rune_theme_opencode::brand(k.dark))
+        .child(
+            el().size(22.0, 22.0)
+                .radius(k.radius.xs)
+                .fill(rune_theme_opencode::ember(true, 5)),
+        )
+        .a11y_hidden();
+    let heading = row().w_full().gap(12.0).center_y().child(mark).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text("Connect to a desktop").font(k.ty.body_medium).color(k.c.text_base))
+            .child(
+                text("Enter a host name or IP address, then press Return.")
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap(),
+            ),
+    );
+    let mut column = col()
+        .w_full()
+        .max_w(460.0)
+        .min_h(0.0)
+        .shrink()
+        .gap(14.0)
+        .child(heading)
+        .child(palette::inline(s, k));
     if let Library::Failed(error) = &s.library {
         column = column.child(notice(
             k,
@@ -241,21 +318,39 @@ fn empty(s: &Bezel, k: &Kit) -> El {
                 .build(k),
         ));
     }
-    if s.library.ready().is_some_and(|l| l.connections.is_empty()) {
-        column = column.child(
-            row().w_full().child(
-                Button::new("Add connection")
-                    .icon(&icons::PLUS)
-                    .on_press(|s: &mut Bezel| s.new_connection(None))
-                    .build(k)
-                    .key("add-connection"),
-            ),
+    if !typing && let Some(library) = s.library.ready() {
+        let mut actions = row().w_full().center_y().gap(8.0).child(
+            Button::new("Add connection")
+                .icon(&icons::PLUS)
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut Bezel| s.new_connection(None))
+                .build(k)
+                .key("add-connection"),
         );
+        if !library.connections.is_empty() && (!s.pinned() || s.list.full_screen) {
+            actions = actions
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("Connections")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(Bezel::toggle_sidebar)
+                        .build(k)
+                        .key("browse"),
+                )
+                .child(Keybind::new(&["⌃", "⌘", "S"]).build(k));
+        }
+        column = column.child(actions);
     }
     if let Some(error) = &s.notice {
         column = column.child(notice(k, error, "", dismiss(k, Bezel::dismiss_notice)));
     }
-    col().w_full().h_full().center().padding(24.0).child(column)
+    col()
+        .w_full()
+        .h_full()
+        .items_center()
+        .padding(20.0)
+        .child(el().h_frac(0.24).max_h(200.0).shrink())
+        .child(column)
 }
 
 fn connecting(k: &Kit, name: &str) -> El {
@@ -264,11 +359,21 @@ fn connecting(k: &Kit, name: &str) -> El {
         .h_full()
         .center()
         .gap(12.0)
-        .child(Spinner::new().build(k))
+        .padding(16.0)
         .child(
-            text(format!("Connecting to {name}…"))
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(Spinner::new().build(k))
+                .child(text("Connecting…").font(k.ty.body_medium).color(k.c.text_base)),
+        )
+        .child(
+            text(name.to_owned())
+                .font(k.ty.mono)
+                .color(k.c.text_muted)
+                .truncate()
+                .w_full()
+                .align(rune::Align::Center),
         )
 }
 
@@ -304,6 +409,51 @@ fn quit_dialog(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// Session-local forms leave the tab strip and Connections available. Only a trust decision
+/// takes over the whole window.
+fn session_card(k: &Kit, content: El) -> El {
+    col().w_full().h_full().padding(14.0).center().child(
+        col()
+            .w_full()
+            .max_w(420.0)
+            .min_h(0.0)
+            .shrink()
+            .radius(k.radius.lg)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_base)
+            .scroll(Default::default())
+            .child(content),
+    )
+}
+
+fn warning_heading(k: &Kit, title: String, detail: String) -> El {
+    row()
+        .w_full()
+        .items_start()
+        .gap(10.0)
+        .child(icon(&icons::WARNING, 18.0).mt(2.0).color(k.c.warning.icon))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(title)
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_base)
+                        .wrap_anywhere()
+                        .w_full(),
+                )
+                .child(
+                    text(detail)
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap_anywhere()
+                        .w_full(),
+                ),
+        )
+}
+
 /// The wrong-password prompt in place of the Session: a new password for the Credential, saved
 /// for every Connection that uses it.
 fn retry_card(s: &Bezel, session: &Session, retry: &Retry, k: &Kit) -> El {
@@ -316,21 +466,11 @@ fn retry_card(s: &Bezel, session: &Session, retry: &Retry, k: &Kit) -> El {
     } else {
         format!("No password saved for {name}")
     };
-    let mut detail = if retry.rejected {
-        format!("{} didn't accept the password. ", session.to.address.host)
-    } else {
-        String::new()
+    let host = &session.to.address.host;
+    let detail = match users {
+        0 | 1 => format!("Save the password in Keychain and try {host} again."),
+        n => format!("Saving updates all {n} connections that use this credential and retries {host}."),
     };
-    detail.push_str(&match users {
-        0 | 1 => format!(
-            "Enter the password for {name}; Bezel saves it and signs in to {} again.",
-            session.to.name
-        ),
-        n => format!(
-            "Enter the password for {name}; Bezel saves it for the {n} connections that use it and signs in to {} again.",
-            session.to.name
-        ),
-    });
     let label = format!("Password for {}", credential.username);
     let password = TextInput::new(&retry.password)
         .label(label.clone())
@@ -349,19 +489,9 @@ fn retry_card(s: &Bezel, session: &Session, retry: &Retry, k: &Kit) -> El {
     let mut card = col()
         .key("retry")
         .w_full()
-        .max_w(440.0)
-        .gap(16.0)
+        .gap(12.0)
         .padding(16.0)
-        .radius(k.radius.md)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text(detail).font(k.ty.ui).color(k.c.text_muted).wrap().w_full()),
-        )
+        .child(warning_heading(k, title, detail))
         .child(Field::new().label(label).control(password).build(k));
     if let Some(error) = &retry.error {
         card = card.child(text(error.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap().w_full());
@@ -379,62 +509,45 @@ fn retry_card(s: &Bezel, session: &Session, retry: &Retry, k: &Kit) -> El {
             .key("retry-save")
             .default_button(),
     ));
-    col().w_full().h_full().center().padding(24.0).child(card)
+    session_card(k, card)
 }
 
-/// Why the Session ended, with Copy details, and Close and Reconnect for a Session's own Tab
-/// or window.
-pub fn ended_card(id: Option<SessionId>, ended: &Ended, k: &Kit) -> El {
+/// Why the Session ended and how to reconnect.
+fn ended_card(id: SessionId, ended: &Ended, k: &Kit) -> El {
     let details = ended.details.clone();
-    let mut actions = row().gap(4.0).center_y().child(
-        Button::new("Copy details")
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press_tx(move |_: &mut Bezel, tx: &mut Tx| tx.copy(details.clone()))
-            .build(k),
-    );
-    if let Some(id) = id {
-        actions = actions
-            .child(
-                Button::new("Close")
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut Bezel| s.close(id))
-                    .build(k)
-                    .key("ended-close"),
-            )
-            .child(
-                Button::new("Reconnect")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut Bezel| s.reconnect(id))
-                    .build(k)
-                    .key("ended-reconnect")
-                    .default_button(),
-            );
-    }
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            Button::new("Copy details")
+                .variant(ButtonVariant::Ghost)
+                .icon(&icons::COPY)
+                .on_press_tx(move |_: &mut Bezel, tx: &mut Tx| tx.copy(details.clone()))
+                .build(k),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Close")
+                .on_press(move |s: &mut Bezel| s.close(id))
+                .build(k)
+                .key("ended-close"),
+        )
+        .child(
+            Button::new("Reconnect")
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut Bezel| s.reconnect(id))
+                .build(k)
+                .key("ended-reconnect")
+                .default_button(),
+        );
     col()
         .key("ended")
         .w_full()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(k.radius.md)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_base)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    text(ended.message.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .wrap()
-                        .grow(1.0)
-                        .shrink(),
-                )
-                .child(actions),
-        )
+        .gap(16.0)
+        .padding(16.0)
+        .child(warning_heading(k, "Session disconnected".into(), ended.message.clone()))
+        .child(actions)
 }
 
 /// A problem worth reading, with its one action.
@@ -473,11 +586,39 @@ fn dismiss(k: &Kit, act: impl Fn(&mut Bezel) + Clone + 'static) -> El {
         .build(k)
 }
 
-fn sign_in_dialog(s: &Bezel, session: &Session, sign_in: &SignIn, k: &Kit, layer: &mut Vec<El>) {
+fn sign_in_card(s: &Bezel, session: &Session, sign_in: &SignIn, k: &Kit) -> El {
     let id = session.id;
     let waiting = sign_in.waiting();
     let credentials = s.library.ready().map(|l| l.credentials.as_slice()).unwrap_or_default();
-    let mut body = col().w_full().gap(16.0).px(16.0).pb(16.0);
+    let mut body = col()
+        .key(format!("sign-in-{id}"))
+        .w_full()
+        .gap(10.0)
+        .padding(14.0)
+        .on_key_preview(move |s: &mut Bezel, e, _| {
+            if e.key != rune::Key::Escape {
+                return false;
+            }
+            s.cancel_sign_in(id);
+            true
+        })
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .pb(2.0)
+                .child(icon(&icons::LOCK, 16.0).color(k.c.icon_muted))
+                .child(text("Sign in").font(k.ty.body_medium).color(k.c.text_base))
+                .child(
+                    text(crate::manage::address_text(&session.to.address))
+                        .font(k.ty.mono)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .shrink()
+                        .wrap_anywhere(),
+                ),
+        );
     if !credentials.is_empty() {
         let current = sign_in
             .credential
@@ -487,20 +628,19 @@ fn sign_in_dialog(s: &Bezel, session: &Session, sign_in: &SignIn, k: &Kit, layer
         let choices = std::iter::once((None, TYPE_IT.to_owned()))
             .chain(credentials.iter().map(|c| (Some(c.id.clone()), c.name.clone())))
             .collect();
-        body = body.child(
-            Field::new()
-                .label("Credential")
-                .control(picker(
-                    k,
-                    "sign-in-credential",
-                    "Credential",
-                    &current,
-                    choices,
-                    &sign_in.credential,
-                    move |s: &mut Bezel, picked| s.sign_in_with(id, picked),
-                ))
-                .build(k),
-        );
+        body = body.child(sign_in_row(
+            k,
+            "Credential",
+            picker(
+                k,
+                "sign-in-credential",
+                "Credential",
+                &current,
+                choices,
+                &sign_in.credential,
+                move |s: &mut Bezel, picked| s.sign_in_with(id, picked),
+            ),
+        ));
     }
     if sign_in.credential.is_none() {
         body = body.child(sign_in_fields(id, sign_in, k));
@@ -520,17 +660,20 @@ fn sign_in_dialog(s: &Bezel, session: &Session, sign_in: &SignIn, k: &Kit, layer
             .key("sign-in-connect")
             .default_button(),
     ));
-    Dialog::new("sign-in", format!("Sign in to {}", session.to.name))
-        .open(true)
-        .fit()
-        .width(400.0)
-        .on_close(move |s: &mut Bezel| s.cancel_sign_in(id))
-        .child(body)
-        .build(k, layer);
+    session_card(k, body)
 }
 
 /// The sign-in picker's choice for typing a username and password.
-const TYPE_IT: &str = "Type a username and password";
+const TYPE_IT: &str = "Enter manually";
+
+fn sign_in_row(k: &Kit, label: &str, control: El) -> El {
+    row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(text(label.to_owned()).w(78.0).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(col().grow(1.0).min_w(0.0).child(control))
+}
 
 fn sign_in_fields(id: SessionId, sign_in: &SignIn, k: &Kit) -> El {
     type Pick = fn(&mut Screen) -> Option<&mut rune::TextEdit>;
@@ -541,53 +684,50 @@ fn sign_in_fields(id: SessionId, sign_in: &SignIn, k: &Kit) -> El {
             .on_edit(move |s: &mut Bezel| s.field(id, pick))
             .on_submit(move |s: &mut Bezel, _: &mut Tx| s.sign_in(id))
     };
-    let username = Field::new()
-        .label("Username")
-        .control(
-            input(&sign_in.username, "Username", |screen| match screen {
-                Screen::SignIn(sign_in) => Some(&mut sign_in.username),
-                _ => None,
-            })
-            .placeholder(r"DOMAIN\user, user@domain or user")
-            .build(k)
-            .key("sign-in-username"),
-        )
-        .build(k);
-    let password = Field::new()
-        .label("Password")
-        .control(
-            input(&sign_in.password, "Password", |screen| match screen {
-                Screen::SignIn(sign_in) => Some(&mut sign_in.password),
-                _ => None,
-            })
-            .secure()
-            .invalid(sign_in.error.is_some())
-            .build(k)
-            .key("sign-in-password"),
-        )
-        .build(k);
-    let mut fields = col().w_full().gap(16.0).child(username).child(password).child(
-        Checkbox::new(sign_in.save)
-            .label("Save as credential")
-            .on_toggle(move |s: &mut Bezel| s.toggle_save_credential(id))
-            .build(k)
-            .key("sign-in-save"),
+    let username = sign_in_row(
+        k,
+        "Username",
+        input(&sign_in.username, "Username", |screen| match screen {
+            Screen::SignIn(sign_in) => Some(&mut sign_in.username),
+            _ => None,
+        })
+        .placeholder(r"DOMAIN\user or user@domain")
+        .build(k)
+        .key("sign-in-username"),
+    );
+    let password = sign_in_row(
+        k,
+        "Password",
+        input(&sign_in.password, "Password", |screen| match screen {
+            Screen::SignIn(sign_in) => Some(&mut sign_in.password),
+            _ => None,
+        })
+        .secure()
+        .invalid(sign_in.error.is_some())
+        .build(k)
+        .key("sign-in-password"),
+    );
+    let mut fields = col().w_full().gap(10.0).child(username).child(password).child(
+        row().w_full().pl(88.0).child(
+            Checkbox::new(sign_in.save)
+                .label("Save as credential")
+                .on_toggle(move |s: &mut Bezel| s.toggle_save_credential(id))
+                .build(k)
+                .key("sign-in-save"),
+        ),
     );
     if sign_in.save {
-        fields = fields.child(
-            Field::new()
-                .label("Credential name")
-                .control(
-                    input(&sign_in.save_name, "Credential name", |screen| match screen {
-                        Screen::SignIn(sign_in) => Some(&mut sign_in.save_name),
-                        _ => None,
-                    })
-                    .placeholder("Domain admin")
-                    .build(k)
-                    .key("sign-in-save-name"),
-                )
-                .build(k),
-        );
+        fields = fields.child(sign_in_row(
+            k,
+            "Save as",
+            input(&sign_in.save_name, "Credential name", |screen| match screen {
+                Screen::SignIn(sign_in) => Some(&mut sign_in.save_name),
+                _ => None,
+            })
+            .placeholder("Domain admin")
+            .build(k)
+            .key("sign-in-save-name"),
+        ));
     }
     fields
 }
@@ -684,7 +824,10 @@ fn certificate_dialog(id: SessionId, prompt: &Prompt, k: &Kit, library: &Library
             }
             let body = col()
                 .w_full()
-                .gap(16.0)
+                .gap(12.0)
+                .min_h(0.0)
+                .shrink()
+                .scroll(Default::default())
                 .px(16.0)
                 .pb(16.0)
                 .child(facts(k, certificate))
@@ -699,7 +842,7 @@ fn certificate_dialog(id: SessionId, prompt: &Prompt, k: &Kit, library: &Library
                         .default_button(),
                 ));
             Dialog::new("certificate", format!("Bezel can't verify {host}"))
-                .description("The certificate isn't from an authority this Mac trusts. Check its fingerprint with the server's administrator before trusting it.")
+                .description("Check the SHA-256 fingerprint with the server administrator before connecting.")
                 .child(body)
         }
         Question::Changed { presented, .. } if prompt.confirming => {
@@ -738,29 +881,49 @@ fn certificate_dialog(id: SessionId, prompt: &Prompt, k: &Kit, library: &Library
                 ))
                 .child(fact(k, "Issued by", issuer(presented)))
                 .child(fact(k, "Issued", date(presented.not_before)));
-            let body = col().w_full().gap(16.0).px(16.0).pb(16.0).child(changed).child(buttons(
-                Button::new("Trust new certificate…")
-                    .variant(ButtonVariant::Danger)
-                    .on_press(move |s: &mut Bezel| s.confirm_change(id, true))
-                    .build(k),
-                Button::new("Don't connect")
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(refuse)
-                    .build(k)
-                    .default_button(),
-            ));
+            let body = col()
+                .w_full()
+                .gap(12.0)
+                .min_h(0.0)
+                .shrink()
+                .scroll(Default::default())
+                .px(16.0)
+                .pb(16.0)
+                .child(
+                    col()
+                        .w_full()
+                        .padding(10.0)
+                        .radius(k.radius.md)
+                        .fill(k.c.danger.bg)
+                        .border(1.0, k.c.danger.border)
+                        .child(changed),
+                )
+                .child(buttons(
+                    Button::new("Trust new certificate…")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(move |s: &mut Bezel| s.confirm_change(id, true))
+                        .build(k),
+                    Button::new("Don't connect")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(refuse)
+                        .build(k)
+                        .default_button(),
+                ));
             Dialog::new("certificate", format!("{host} has a different certificate"))
                 .description("Someone may be intercepting the connection, or the server's certificate was replaced.")
                 .child(body)
         }
     };
-    dialog.open(true).fit().width(480.0).on_close(refuse).build(k, layer);
+    dialog.open(true).fit().width(512.0).on_close(refuse).build(k, layer);
 }
 
 fn facts(k: &Kit, certificate: &Certificate) -> El {
     col()
         .w_full()
         .gap(8.0)
+        .padding(10.0)
+        .fill(k.c.bg_base)
+        .radius(k.radius.md)
         .child(fact(k, "Issued to", certificate.subject.clone()))
         .child(fact(k, "Issued by", issuer(certificate)))
         .child(fact(k, "Expires", date(certificate.not_after)))
@@ -768,7 +931,7 @@ fn facts(k: &Kit, certificate: &Certificate) -> El {
 }
 
 pub fn fact(k: &Kit, label: &str, value: String) -> El {
-    fact_el(k, label, text(value).font(k.ty.ui).color(k.c.text_base).wrap())
+    fact_el(k, label, text(value).font(k.ty.ui).color(k.c.text_base).wrap_anywhere())
 }
 
 pub fn fact_el(k: &Kit, label: &str, value: El) -> El {
@@ -777,7 +940,7 @@ pub fn fact_el(k: &Kit, label: &str, value: El) -> El {
         .gap(12.0)
         .items_start()
         .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).w(96.0))
-        .child(value.grow(1.0).shrink())
+        .child(value.grow(1.0).shrink().min_w(0.0))
 }
 
 pub fn fingerprint_text(k: &Kit, fingerprint: &str) -> El {
@@ -896,12 +1059,20 @@ fn desktop(s: &Bezel, session: &Session, live: &Live, k: &Kit, scale: f32) -> El
     let mut stage = col().w_full().h_full().child(desktop);
     if live.state == Phase::Reconnecting {
         stage = stage.child(
-            col()
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .center()
-                .child(text("Reconnecting…").font(k.ty.ui_medium).color(k.c.text_base)),
+            col().absolute(0.0, 0.0).w_full().h_full().center().child(
+                k.elevate(
+                    row()
+                        .center_y()
+                        .gap(8.0)
+                        .px(14.0)
+                        .py(10.0)
+                        .radius(k.radius.lg)
+                        .fill(k.c.layer_01)
+                        .child(Spinner::new().build(k))
+                        .child(text("Reconnecting…").font(k.ty.ui_medium).color(k.c.text_base)),
+                    &k.elevation.overlay,
+                ),
+            ),
         );
     }
     stage

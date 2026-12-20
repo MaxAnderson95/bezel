@@ -44,11 +44,11 @@ pub struct Here {
     title: String,
 }
 
-/// Where a dragged Session window and the pointer were when the drag began, in desktop pixels.
+/// Where the pointer grabbed the title bar, in points so it survives a display scale change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Grab {
-    window: (i32, i32),
-    pointer: (i32, i32),
+    offset: [f32; 2],
+    moved: bool,
 }
 
 impl Here {
@@ -136,6 +136,9 @@ fn outline(s: &Bezel) -> u64 {
         session.notice.is_some().hash(&mut hash);
     }
     s.active.hash(&mut hash);
+    s.settings.open.hash(&mut hash);
+    s.list.overlay.hash(&mut hash);
+    s.list.hidden.hash(&mut hash);
     s.sheet.as_ref().map(std::mem::discriminant).hash(&mut hash);
     s.deleting.is_some().hash(&mut hash);
     s.notice.hash(&mut hash);
@@ -267,7 +270,9 @@ impl Bezel {
             .filter(|s| s.place.is_tab())
             .count();
         let next = tabs.get(before.saturating_sub(1)).or(tabs.first()).copied();
-        if let Some(next) = next {
+        if self.settings.open {
+            self.active = next;
+        } else if let Some(next) = next {
             self.activate(next);
         }
     }
@@ -287,47 +292,46 @@ impl Bezel {
     /// A Session window's title bar dragged: the window follows the pointer, and let go over
     /// the Main window's tab row it becomes a Tab again.
     pub fn drag_window(&mut self, id: SessionId, d: &Drag, tx: &mut Tx) {
-        let Some(Place::Window(window)) = self.session(id).map(|s| &s.place) else {
+        let Some(Place::Window(window)) = self.sessions.iter().find(|s| s.id == id).map(|s| &s.place) else {
             return;
         };
         match d.phase {
             Phase::Down => {
-                self.here.grab = window
-                    .placement()
-                    .zip(d.screen_point())
-                    .map(|(placement, pointer)| Grab {
-                        window: placement.position,
-                        pointer,
-                    });
+                self.here.grab = Some(Grab {
+                    offset: d.window_point(),
+                    moved: false,
+                });
             }
             Phase::Move => {
-                if let (Some(grab), Some(at)) = (self.here.grab, d.screen_point()) {
+                let scale = f64::from(tx.scale());
+                if let (Some(grab), Some(at)) = (&mut self.here.grab, crate::platform::drag_point(d, scale)) {
+                    grab.moved = true;
                     window.set_position((
-                        grab.window.0 + at.0 - grab.pointer.0,
-                        grab.window.1 + at.1 - grab.pointer.1,
+                        at.0 - (f64::from(grab.offset[0]) * scale).round() as i32,
+                        at.1 - (f64::from(grab.offset[1]) * scale).round() as i32,
                     ));
                 }
                 tx.live_only();
             }
             Phase::Up => {
-                let dropped = self.here.grab.take().is_some() && !d.cancelled();
-                if dropped
-                    && let Some(at) = d.screen_point()
-                    && self.over_tab_row(at)
-                {
+                let dropped = self.here.grab.take().is_some_and(|g| g.moved) && !d.cancelled();
+                if dropped && self.over_tab_row(d) {
                     self.move_to_main(id);
                 }
             }
         }
     }
 
-    fn over_tab_row(&self, at: (i32, i32)) -> bool {
+    fn over_tab_row(&self, drag: &Drag) -> bool {
         let main = self.main_window.borrow();
         let (Some(main), Some(row)) = (main.as_ref(), self.tab_row) else {
             return false;
         };
-        main.placement()
-            .is_some_and(|p| !p.minimized && lands_on(at, p.content_position, p.scale, row))
+        main.placement().is_some_and(|p| {
+            !p.minimized
+                && crate::platform::drag_point(drag, p.scale)
+                    .is_some_and(|at| lands_on(at, p.content_position, p.scale, row))
+        })
     }
 
     /// The red button or ⌘Q on the Main window: it hides, and its Sessions keep running.

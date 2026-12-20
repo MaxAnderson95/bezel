@@ -51,6 +51,20 @@ pub enum Item {
     Settings,
 }
 
+impl Item {
+    fn key(&self) -> String {
+        match self {
+            Self::Open(id) => format!("palette-open-{id}"),
+            Self::Saved(id) => format!("palette-saved-{id}"),
+            Self::Edit(id) => format!("palette-edit-{id}"),
+            Self::NewHost(_) => "palette-new-host".into(),
+            Self::Credentials => "palette-credentials".into(),
+            Self::Certificates => "palette-certificates".into(),
+            Self::Settings => "palette-settings".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub section: Section,
@@ -162,7 +176,8 @@ impl Bezel {
     /// ⌘K: the floating palette over this window, or the Main window's inline field when it
     /// shows no Tab.
     pub fn open_palette(&mut self, tx: &mut Tx) {
-        let inline = self.here.window == Window::Main && self.active.is_none();
+        self.list.dismiss();
+        let inline = self.here.window == Window::Main && self.active.is_none() && !self.settings.open;
         let palette = &mut self.here.palette;
         palette.open = !inline;
         palette.query = TextEdit::default();
@@ -181,18 +196,30 @@ impl Bezel {
     }
 
     /// Keys in the palette's field: arrows move the selection, Return and its modifiers choose.
-    pub fn palette_key(&mut self, event: &KeyEvent) -> bool {
+    pub fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if event.key == Key::Escape && !self.here.palette.open {
+            self.close_palette();
+            return true;
+        }
         if !self.palette_shows_rows() {
             return false;
         }
-        let count = self.palette_rows().len();
+        if event.key == Key::Enter {
+            self.choose(self.here.palette.selected, How::of(event));
+            return true;
+        }
+        if !matches!(event.key, Key::Up | Key::Down) {
+            return false;
+        }
+        let rows = self.palette_rows();
+        let count = rows.len();
         let palette = &mut self.here.palette;
         match event.key {
             Key::Down if count > 0 => palette.selected = (palette.selected + 1) % count,
             Key::Up if count > 0 => palette.selected = (palette.selected + count - 1) % count,
-            Key::Enter => self.choose(self.here.palette.selected, How::of(event)),
             _ => return false,
         }
+        tx.scroll_into_view_in("palette-scroll", rows[palette.selected].item.key());
         true
     }
 
@@ -267,7 +294,7 @@ impl Bezel {
     }
 
     /// Another Session of what the Session `id` is for, in a new Tab.
-    fn open_another(&mut self, id: SessionId) {
+    pub fn open_another(&mut self, id: SessionId) {
         let Some(to) = self.session(id).map(|s| s.to.clone()) else {
             return;
         };
@@ -281,25 +308,29 @@ impl Bezel {
     }
 }
 
-fn input(s: &Bezel, k: &Kit, large: bool) -> El {
+fn input(s: &Bezel, k: &Kit) -> El {
     let mut input = TextInput::new(&s.here.palette.query)
         .label("Connect or search")
-        .placeholder("Type a host name to connect")
+        .placeholder("Search connections or type a host")
         .leading_icon(k.glyph.search)
+        .large()
+        .height(38.0)
         .width(None)
         .invalid(s.here.palette.error.is_some())
         .on_edit(|s: &mut Bezel| &mut s.here.palette.query)
-        .on_change(|s: &mut Bezel, _: &mut Tx| s.palette_edited())
-        .on_key(|s: &mut Bezel, e: &KeyEvent, _: &mut Tx| s.palette_key(e));
-    if large {
-        input = input.large();
+        .on_change(|s: &mut Bezel, tx: &mut Tx| {
+            s.palette_edited();
+            tx.scroll_to_instant("palette-scroll", 0.0, 0.0);
+        })
+        .on_key(Bezel::palette_key);
+    if !s.here.palette.open && s.here.palette.query.text.is_empty() {
+        input = input.trailing(Keybind::new(&["⌘", "K"]).build(k));
     }
     input.build(k).key("palette-input")
 }
 
 /// The matches under the field, grouped by section, the selection highlighted.
-fn list(s: &Bezel, k: &Kit) -> El {
-    let rows = s.palette_rows();
+fn list(s: &Bezel, rows: &[Row], k: &Kit) -> El {
     let mut list = col().key("palette-list").role("listbox").w_full().gap(2.0);
     let mut section = None;
     for (index, row) in rows.iter().enumerate() {
@@ -308,13 +339,13 @@ fn list(s: &Bezel, k: &Kit) -> El {
             list = list.child(
                 text(row.section.title())
                     .font(k.ty.small_medium)
-                    .color(k.c.text_faint)
+                    .color(k.c.text_muted)
                     .px(8.0)
                     .pt(if index == 0 { 0.0 } else { 8.0 })
                     .pb(2.0),
             );
         }
-        list = list.child(row_el(row, index, index == s.here.palette.selected, k));
+        list = list.child(row_el(s, row, index, index == s.here.palette.selected, k));
     }
     if rows.is_empty() {
         list = list.child(text("No matches").font(k.ty.ui).color(k.c.text_faint).px(8.0).py(6.0));
@@ -322,7 +353,7 @@ fn list(s: &Bezel, k: &Kit) -> El {
     list
 }
 
-fn row_el(entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
+fn row_el(s: &Bezel, entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
     let glyph = match entry.item {
         Item::Open(_) | Item::Saved(_) => &icons::MONITOR,
         Item::NewHost(_) => &icons::ARROW_RIGHT,
@@ -332,8 +363,9 @@ fn row_el(entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
         Item::Settings => &icons::SETTINGS_GEAR,
     };
     let mut line = row()
-        .key(format!("palette-row-{index}"))
+        .key(entry.item.key())
         .role("option")
+        .focus_selected(selected)
         .label(entry.title.clone())
         .w_full()
         .h(32.0)
@@ -342,7 +374,10 @@ fn row_el(entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
         .center_y()
         .radius(k.radius.md)
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .child(rune::icon(glyph, 16.0).color(k.c.icon_muted))
+        .child(match entry.item {
+            Item::Open(id) if let Some(session) = s.session(id) => crate::tabs::dot(k, session),
+            _ => rune::icon(glyph, 16.0).color(k.c.icon_muted),
+        })
         .child(
             text(entry.title.clone())
                 .font(k.ty.ui_medium)
@@ -352,7 +387,7 @@ fn row_el(entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
         )
         .child(
             text(entry.detail.clone())
-                .font(k.ty.ui)
+                .font(k.ty.text_xsmall)
                 .color(k.c.text_muted)
                 .grow(1.0)
                 .shrink()
@@ -373,7 +408,7 @@ fn row_el(entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
     line
 }
 
-fn hints(k: &Kit) -> El {
+fn hints(k: &Kit, item: Option<&Item>) -> El {
     let hint = |keys: &[&str], what: &str| {
         row()
             .gap(6.0)
@@ -381,16 +416,19 @@ fn hints(k: &Kit) -> El {
             .child(Keybind::new(keys).build(k))
             .child(text(what.to_owned()).font(k.ty.small).color(k.c.text_muted))
     };
-    row()
-        .w_full()
-        .gap(16.0)
-        .px(12.0)
-        .py(8.0)
-        .child(hint(&["↵"], "Open"))
-        .child(hint(&["⌘", "↵"], "In new window"))
-        .child(hint(&["⌥", "↵"], "Edit or open another"))
-        .child(el().grow(1.0))
-        .child(hint(&["esc"], "Close"))
+    let (action, option) = match item {
+        Some(Item::Open(_)) => ("Switch", "Another tab"),
+        Some(Item::Saved(_)) => ("Open", "Edit"),
+        Some(Item::NewHost(_)) => ("Connect", "Save as connection"),
+        _ => ("Open", ""),
+    };
+    let mut bar = row().w_full().gap(16.0).px(12.0).py(8.0).child(hint(&["↵"], action));
+    if !option.is_empty() {
+        bar = bar
+            .child(hint(&["⌘", "↵"], "New window"))
+            .child(hint(&["⌥", "↵"], option));
+    }
+    bar.child(el().grow(1.0)).child(hint(&["esc"], "Close"))
 }
 
 /// The floating palette over the window, with a scrim.
@@ -398,18 +436,26 @@ pub fn floating(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
     if !s.here.palette.open {
         return;
     }
-    let mut body = col().w_full().gap(8.0).padding(12.0).child(input(s, k, true));
+    let rows = s.palette_rows();
+    let mut body = col()
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .gap(12.0)
+        .padding(12.0)
+        .child(input(s, k));
     if let Some(error) = &s.here.palette.error {
         body = body.child(text(error.clone()).font(k.ty.ui).color(k.c.danger.fg).px(4.0));
     }
     body = body.child(
         col()
+            .key("palette-scroll")
             .w_full()
             .max_h(360.0)
             .min_h(0.0)
             .shrink()
             .scroll(Default::default())
-            .child(list(s, k)),
+            .child(list(s, &rows, k)),
     );
     let panel = k
         .elevate(
@@ -425,7 +471,7 @@ pub fn floating(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
                 .fill(k.c.layer_01)
                 .child(body)
                 .child(el().w_full().h(1.0).fill(k.c.border_weak))
-                .child(hints(k))
+                .child(hints(k, rows.get(s.here.palette.selected).map(|r| &r.item)))
                 .token_motion(k.motion.overlay),
             &k.elevation.overlay,
         )
@@ -446,7 +492,8 @@ pub fn floating(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
             .w_full()
             .h_full()
             .px(16.0)
-            .pt(72.0)
+            .pt(40.0)
+            .pb(12.0)
             .items_center()
             .child(panel),
     );
@@ -455,13 +502,26 @@ pub fn floating(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
 /// The empty Main window's connect box: the palette's field inline, its matches under it once
 /// something is typed.
 pub fn inline(s: &Bezel, k: &Kit) -> El {
-    let mut column = col().key("connect-box").w_full().gap(8.0).child(input(s, k, true));
+    let field = input(s, k).on_mount(|s: &mut Bezel, tx: &mut Tx| {
+        if s.sheet.is_none() && !s.list.overlay && !s.quitting {
+            tx.focus("palette-input", false);
+        }
+    });
+    let mut column = col()
+        .key("connect-box")
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .gap(8.0)
+        .child(field);
     if let Some(error) = &s.here.palette.error {
         column = column.child(text(error.clone()).font(k.ty.ui).color(k.c.danger.fg));
     }
     if !s.here.palette.query.text.trim().is_empty() {
         column = column.child(
             col()
+                .key("palette-scroll")
+                .shrink()
                 .w_full()
                 .padding(4.0)
                 .radius(k.radius.md)
@@ -470,7 +530,7 @@ pub fn inline(s: &Bezel, k: &Kit) -> El {
                 .max_h(320.0)
                 .min_h(0.0)
                 .scroll(Default::default())
-                .child(list(s, k)),
+                .child(list(s, &s.palette_rows(), k)),
         );
     }
     column

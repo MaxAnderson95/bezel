@@ -2,7 +2,7 @@
 //! own Library, so a render never shows the person's data.
 
 use bezel_core::address::Address;
-use bezel_core::library::{Connection, Credential, Group, SidebarSort, Snapshot};
+use bezel_core::library::{Connection, ConnectionList, Credential, Group, SidebarSort, Snapshot};
 use bezel_core::trust::{Certificate, Fingerprint, Question, TrustedCertificate};
 use bezel_rdp::{CertificateRequest, Ended};
 use rune::TextEdit;
@@ -62,11 +62,48 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sidebar-hidden", |s| {
         s.library = Library::Ready(library());
-        s.sidebar = false;
+        s.list.hidden = true;
     }),
     ("tabs", |s| {
         s.library = Library::Ready(library());
         tabs(s);
+    }),
+    ("many-tabs", |s| {
+        let mut snapshot = library();
+        for id in 1..=14 {
+            let mut c = dc01();
+            c.id = format!("n_build{id}").as_str().into();
+            c.name = format!("Build worker {id:02} · North America");
+            c.host = format!("build-{id:02}.north-america.example.test");
+            tab(s, connected(id, &c));
+            snapshot.connections.push(c);
+        }
+        s.library = Library::Ready(snapshot);
+    }),
+    ("connections", |s| {
+        let mut snapshot = library();
+        snapshot.settings.connection_list = ConnectionList::OnDemand;
+        s.library = Library::Ready(snapshot);
+        tabs(s);
+        s.toggle_sidebar();
+    }),
+    ("filtered", |s| {
+        s.library = Library::Ready(library());
+        tabs(s);
+        s.list.filter = TextEdit::new("infra");
+        s.list.filter.focused = true;
+    }),
+    ("on-demand", |s| {
+        let mut snapshot = library();
+        snapshot.settings.connection_list = ConnectionList::OnDemand;
+        s.library = Library::Ready(snapshot);
+        tabs(s);
+    }),
+    ("session-window-live", |s| {
+        s.library = Library::Ready(library());
+        tab(s, connected(1, &dc01()));
+        s.move_to_window(1, None);
+        s.here.window = Window::Session(1);
     }),
     ("palette", |s| {
         s.library = Library::Ready(library());
@@ -179,6 +216,14 @@ pub const SCENES: &[Scene] = &[
     ("credentials", |s| {
         s.library = Library::Ready(library());
         s.open_credentials(None);
+    }),
+    ("credentials-empty", |s| {
+        s.library = Library::Ready(Snapshot::default());
+        s.open_credentials(None);
+    }),
+    ("certificates-empty", |s| {
+        s.library = Library::Ready(Snapshot::default());
+        s.open_certificates();
     }),
     ("new-credential", |s| {
         s.library = Library::Ready(library());

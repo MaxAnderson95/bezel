@@ -1,8 +1,7 @@
-//! The sheets over the Main window: New connection and Edit, New group and Rename, Credentials,
-//! Certificates, Settings, and the confirmations for deleting.
+//! Library views in the Main window: the Settings page, management sheets and confirmations.
 
 use bezel_core::keys::CommandKey;
-use bezel_core::library::{Appearance, Credential, Setting, Snapshot};
+use bezel_core::library::{Appearance, ConnectionList, Credential, Setting, Snapshot};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Switch,
@@ -11,7 +10,7 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::app::{Bezel, today};
-use crate::manage::{ConnectionForm, Credentials, Delete, GroupForm, Selected, SettingsSheet, Sheet, default_name};
+use crate::manage::{ConnectionForm, Credentials, Delete, GroupForm, Selected, Sheet, default_name};
 use crate::view::{buttons, credential_picker, date, fact, fact_el, fingerprint_text, grouped, picker};
 
 pub fn sheet(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
@@ -22,7 +21,6 @@ pub fn sheet(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
         Some(Sheet::Group(form)) => group(form, k, layer),
         Some(Sheet::Credentials(sheet)) => credentials(sheet, snapshot, k, layer),
         Some(Sheet::Certificates) => certificates(snapshot, k, layer),
-        Some(Sheet::Settings(sheet)) => settings(sheet, snapshot, k, layer),
     }
 }
 
@@ -34,7 +32,7 @@ fn error(k: &Kit, message: &str) -> El {
     text(message.to_owned())
         .font(k.ty.ui)
         .color(k.c.danger.fg)
-        .wrap()
+        .wrap_anywhere()
         .w_full()
 }
 
@@ -90,8 +88,8 @@ fn connection(form: &ConnectionForm, snapshot: &Snapshot, k: &Kit, layer: &mut V
         .group
         .as_ref()
         .and_then(|id| snapshot.group(id))
-        .map_or("None".to_owned(), |g| g.name.clone());
-    let groups = std::iter::once((None, "None".to_owned()))
+        .map_or("Ungrouped".to_owned(), |g| g.name.clone());
+    let groups = std::iter::once((None, "Ungrouped".to_owned()))
         .chain(snapshot.groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())))
         .collect();
     let group = picker(
@@ -105,11 +103,14 @@ fn connection(form: &ConnectionForm, snapshot: &Snapshot, k: &Kit, layer: &mut V
     );
     let mut body = col()
         .w_full()
-        .gap(16.0)
+        .gap(12.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(Default::default())
         .px(16.0)
         .pb(16.0)
-        .child(field(k, "Name", name))
         .child(field(k, "Host", host))
+        .child(field(k, "Name", name))
         .child(field(k, "Credential", credential))
         .child(field(k, "Group", group));
     if let Some(message) = &form.error {
@@ -130,9 +131,10 @@ fn connection(form: &ConnectionForm, snapshot: &Snapshot, k: &Kit, layer: &mut V
         .key("connection-save")
         .default_button(),
     ));
-    let title = match &form.editing {
-        Some(connection) => format!("Edit {}", connection.name),
-        None => "New connection".into(),
+    let title = if form.editing.is_some() {
+        "Edit connection"
+    } else {
+        "New connection"
     };
     Dialog::new("connection", title)
         .open(true)
@@ -192,7 +194,7 @@ fn group(form: &GroupForm, k: &Kit, layer: &mut Vec<El>) {
 fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
     let search = TextInput::new(&sheet.search)
         .label("Search credentials")
-        .placeholder("Search")
+        .placeholder("Name or username")
         .leading_icon(k.glyph.search)
         .width(None)
         .on_edit(|s: &mut Bezel| match &mut s.sheet {
@@ -235,7 +237,7 @@ fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Ve
         .build(k)
         .key("credentials-new");
     let list = col()
-        .w(240.0)
+        .w(218.0)
         .h_full()
         .gap(8.0)
         .pr(12.0)
@@ -260,7 +262,15 @@ fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Ve
             .grow(1.0)
             .h_full()
             .center()
-            .child(text("Select a credential").font(k.ty.ui).color(k.c.text_faint)),
+            .gap(8.0)
+            .child(rune::icon(&icons::LOCK, 20.0).color(k.c.icon_muted))
+            .child(text("No credential selected").font(k.ty.ui_medium).color(k.c.text_base))
+            .child(
+                Button::new("Add credential")
+                    .icon(&icons::PLUS)
+                    .on_press(Bezel::new_credential)
+                    .build(k),
+            ),
         Selected::New(_) => credential_detail(sheet, None, snapshot, k),
         Selected::Existing(selected) => match snapshot.credential(&selected.id) {
             Some(credential) => credential_detail(sheet, Some(credential), snapshot, k),
@@ -274,6 +284,8 @@ fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Ve
     let body = row()
         .w_full()
         .h(400.0)
+        .shrink()
+        .min_h(0.0)
         .px(16.0)
         .pb(16.0)
         .child(list)
@@ -348,7 +360,11 @@ fn credential_detail(sheet: &Credentials, saved: Option<&Credential>, snapshot: 
         .build(k)
         .key("credential-username");
     let password = input(&sheet.password, "Password", |c| &mut c.password)
-        .placeholder(if saved.is_some() { "Type a new password" } else { "" })
+        .placeholder(if saved.is_some() {
+            "Leave blank to keep the current password"
+        } else {
+            ""
+        })
         .secure()
         .build(k)
         .key("credential-password");
@@ -361,13 +377,14 @@ fn credential_detail(sheet: &Credentials, saved: Option<&Credential>, snapshot: 
                 .key("credential-updated"),
         );
     }
-    let mut detail = col()
-        .key("credential-detail")
+    let mut fields = col()
+        .w_full()
         .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .pl(16.0)
-        .gap(16.0)
+        .min_h(0.0)
+        .px(2.0)
+        .pt(2.0)
+        .gap(12.0)
+        .scroll(Default::default())
         .child(field(k, "Name", name))
         .child(field(k, "Username", username))
         .child(password_field);
@@ -388,26 +405,32 @@ fn credential_detail(sheet: &Credentials, saved: Option<&Credential>, snapshot: 
                     .gap(6.0)
                     .center_y()
                     .child(rune::icon(&icons::MONITOR, 14.0).color(k.c.icon_faint))
-                    .child(text(user.name.clone()).font(k.ty.ui).color(k.c.text_base).truncate()),
+                    .child(
+                        text(user.name.clone())
+                            .font(k.ty.ui)
+                            .color(k.c.text_base)
+                            .shrink()
+                            .truncate(),
+                    ),
             );
         }
-        detail = detail.child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(Default::default())
-                .child(used),
-        );
-    } else {
-        detail = detail.child(el().grow(1.0));
+        fields = fields.child(used);
     }
+    let mut detail = col()
+        .key("credential-detail")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .pl(14.0)
+        .gap(8.0)
+        .child(fields);
     if let Some(message) = &sheet.error {
         detail = detail.child(error(k, message));
     }
     let saving = sheet.saving();
     let save = Button::new(match (saving, saved.is_some()) {
         (true, _) => "Saving…",
+        (false, true) if !sheet.password.text.is_empty() => "Save password",
         (false, true) => "Save",
         (false, false) => "Add credential",
     })
@@ -443,9 +466,9 @@ fn certificates(snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
     let mut list = col().key("certificates-list").role("list").w_full().gap(8.0);
     if snapshot.trusted_certificates.is_empty() {
         list = list.child(
-            text("No trusted certificates. Bezel adds one when you tick Remember this certificate.")
+            text("No trusted certificates yet. Select Remember this certificate when you connect to add one here.")
                 .font(k.ty.ui)
-                .color(k.c.text_faint)
+                .color(k.c.text_muted)
                 .wrap()
                 .w_full(),
         );
@@ -460,13 +483,14 @@ fn certificates(snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
                 .gap(8.0)
                 .padding(12.0)
                 .radius(k.radius.md)
-                .fill(k.c.layer_02)
+                .fill(k.c.bg_base)
                 .border(1.0, k.c.border_weak)
                 .child(
                     row()
                         .w_full()
                         .gap(8.0)
                         .center_y()
+                        .child(rune::icon(&icons::SHIELD, 16.0).color(k.c.icon_muted))
                         .child(
                             text(format!("{host}:{port}"))
                                 .font(k.ty.mono)
@@ -507,29 +531,35 @@ fn certificates(snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// A setting's title and what it does on the left, its control on the right.
-fn setting_row(k: &Kit, key: &str, title: &str, description: &str, control: El) -> El {
-    row()
-        .key(key.to_owned())
+fn settings_section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let mut group = col()
         .w_full()
-        .gap(16.0)
-        .center_y()
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak);
+    for (index, item) in rows.into_iter().enumerate() {
+        if index > 0 {
+            group = group.child(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .child(el().w_full().h(1.0).fill(k.c.border_weak)),
+            );
+        }
+        group = group.child(item);
+    }
+    col()
+        .w_full()
+        .gap(8.0)
+        .role("group")
+        .label(title.to_owned())
         .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(
-                    text(description.to_owned())
-                        .font(k.ty.ui)
-                        .color(k.c.text_muted)
-                        .wrap()
-                        .w_full(),
-                ),
+            text(title.to_owned())
+                .pl(16.0)
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted),
         )
-        .child(control)
+        .child(group)
 }
 
 const APPEARANCES: [(Appearance, &str); 3] = [
@@ -543,16 +573,43 @@ const COMMAND_KEYS: [(CommandKey, &str); 2] = [
     (CommandKey::WindowsKey, "Windows key"),
 ];
 
-/// Each change is saved as it is made.
-fn settings(sheet: &SettingsSheet, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
-    let shown = sheet.shown(snapshot.settings);
-    let segmented = |labels: &[&str], selected: usize, pick: fn(usize) -> Setting| {
+/// Settings shares the workspace panel. Back stays reachable while the groups scroll.
+pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
+    let shown = s.settings.shown(snapshot.settings);
+    let setting = |key: &str, title: &str, description: &str, control: El| {
+        let label = col()
+            .min_w(0.0)
+            .gap(2.0)
+            .child(
+                text(title.to_owned())
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .w_full()
+                    .wrap(),
+            )
+            .child(
+                text(description.to_owned())
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
+        let item = if narrow {
+            col().items_start().gap(8.0).child(label.w_full())
+        } else {
+            row().gap(16.0).center_y().child(label.grow(1.0).shrink())
+        };
+        item.key(key.to_owned()).w_full().px(16.0).py(12.0).child(control)
+    };
+    let segmented = |label: &str, labels: &[&str], selected: usize, pick: fn(usize) -> Setting| {
         SegmentedControl::new(labels, Some(selected))
+            .label(label.to_owned())
             .fit()
             .on_pick(move |s: &mut Bezel, index, _: &mut Tx| s.set_setting(pick(index)))
             .build(k)
     };
     let appearance = segmented(
+        "Appearance",
         &APPEARANCES.map(|(_, label)| label),
         APPEARANCES
             .iter()
@@ -561,7 +618,15 @@ fn settings(sheet: &SettingsSheet, snapshot: &Snapshot, k: &Kit, layer: &mut Vec
         |index| Setting::Appearance(APPEARANCES[index].0),
     )
     .key("settings-appearance");
+    let list = segmented(
+        "Connection list",
+        &["Sidebar", "On demand"],
+        usize::from(shown.connection_list == ConnectionList::OnDemand),
+        |index| Setting::ConnectionList([ConnectionList::Sidebar, ConnectionList::OnDemand][index]),
+    )
+    .key("settings-list");
     let command_key = segmented(
+        "Command key",
         &COMMAND_KEYS.map(|(_, label)| label),
         COMMAND_KEYS
             .iter()
@@ -578,66 +643,111 @@ fn settings(sheet: &SettingsSheet, snapshot: &Snapshot, k: &Kit, layer: &mut Vec
         .build(k)
         .key("settings-remember");
     let folder = Button::new("Open data folder")
-        .control_size(ControlSize::Small)
+        .icon(&icons::FOLDER)
         .on_press(Bezel::open_data_folder)
         .build(k)
         .key("settings-data-folder");
-    let mut body = col()
-        .w_full()
-        .gap(20.0)
-        .px(16.0)
-        .pb(16.0)
-        .child(setting_row(
-            k,
-            "settings-appearance-row",
-            "Appearance",
-            "Bezel in light or dark, or as the Mac is set.",
-            appearance,
-        ))
-        .child(setting_row(
-            k,
-            "settings-command-key-row",
-            "⌘ key",
-            match shown.command_key {
-                CommandKey::MacShortcuts => "⌘C and ⌘V copy and paste in Windows, and ⌘ alone opens Start.",
-                CommandKey::WindowsKey => "⌘ is the Windows key in every combination.",
-            },
-            command_key,
-        ))
-        .child(setting_row(
-            k,
-            "settings-remember-row",
-            "Remember certificates by default",
-            "Remember this certificate starts ticked when Bezel asks about a server's certificate.",
-            remember,
-        ))
-        .child(setting_row(
-            k,
+    let workspace = settings_section(
+        k,
+        "Workspace",
+        [
+            setting(
+                "settings-appearance-row",
+                "Appearance",
+                "System follows your Mac.",
+                appearance,
+            ),
+            setting(
+                "settings-list-row",
+                "Connection list",
+                match shown.connection_list {
+                    ConnectionList::Sidebar => "Keep the list beside your tabs. ⌃⌘S hides it.",
+                    ConnectionList::OnDemand => "Press ⌃⌘S to browse over the desktop.",
+                },
+                list,
+            ),
+        ],
+    );
+    let sessions = settings_section(
+        k,
+        "Remote desktop",
+        [
+            setting(
+                "settings-command-key-row",
+                "Command key",
+                match shown.command_key {
+                    CommandKey::MacShortcuts => "⌘C and ⌘V copy and paste. ⌘ alone opens Start.",
+                    CommandKey::WindowsKey => "⌘ is the Windows key in every combination.",
+                },
+                command_key,
+            ),
+            setting(
+                "settings-remember-row",
+                "Remember certificates by default",
+                "Preselect Remember when you verify a new certificate.",
+                remember,
+            ),
+        ],
+    );
+    let library = settings_section(
+        k,
+        "Library",
+        [setting(
             "settings-data-folder-row",
             "Data folder",
-            "Connections, groups, credential names and trusted certificates, in bezel.toml.",
+            "bezel.toml stores your library. Passwords stay in Keychain.",
             folder,
-        ));
-    if let Some(message) = &sheet.error {
-        body = body.child(error(k, message));
-    }
-    body = body.child(
-        row().w_full().pt(4.0).child(el().grow(1.0)).child(
-            Button::new("Done")
-                .variant(ButtonVariant::Contrast)
-                .on_press(Bezel::close_sheet)
-                .build(k)
-                .key("settings-done")
-                .default_button(),
-        ),
+        )],
     );
-    Dialog::new("settings", "Settings")
-        .open(true)
-        .fit()
-        .width(560.0)
-        .on_close(Bezel::close_sheet)
-        .child(body)
-        .build(k, layer);
+    let back = IconButton::new(&icons::ARROW_LEFT)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Back")
+        .shortcut("Esc")
+        .on_press(Bezel::close_settings)
+        .build(k)
+        .key("settings-back");
+    let header = row()
+        .w_full()
+        .h(48.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(back)
+        .child(text("Settings").font(k.ty.body_medium).color(k.c.text_base));
+    let mut page = col()
+        .key("settings-page")
+        .role("region")
+        .label("Settings")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(k.c.bg_base)
+        .on_mount(|_: &mut Bezel, tx: &mut Tx| tx.focus("settings-back", false))
+        .child(header)
+        .child(el().w_full().h(1.0).fill(k.c.border_weak));
+    if let Some(message) = &s.settings.error {
+        page = page.child(col().w_full().px(24.0).pt(12.0).child(error(k, message)));
+    }
+    let groups = col()
+        .w_full()
+        .max_w(720.0)
+        .gap(24.0)
+        .py(24.0)
+        .child(workspace)
+        .child(sessions)
+        .child(library);
+    page.child(
+        col()
+            .key("settings-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(Default::default())
+            .scroll_edge_fade(12.0)
+            .items_center()
+            .px(if narrow { 8.0 } else { 16.0 })
+            .child(groups),
+    )
 }
 
 pub fn confirm(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {

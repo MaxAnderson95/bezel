@@ -50,6 +50,7 @@ fn main() {
         // AppKit's native title-bar drag must not take gestures meant for the Tabs.
         .chrome(Chrome {
             drag_regions: true,
+            traffic_lights: Some((12.0, (tabs::TITLEBAR - Chrome::TRAFFIC_LIGHT) / 2.0)),
             ..Chrome::DEFAULT
         })
         .init(move || husk)
@@ -79,7 +80,7 @@ const SESSION: [Option<Command>; 7] = [
     Some(("Show Previous Tab", "shift+cmd+bracketleft", Shortcut::PreviousTab)),
     Some(("Show Next Tab", "shift+cmd+bracketright", Shortcut::NextTab)),
     None,
-    Some(("Toggle Sidebar", "ctrl+cmd+s", Shortcut::Sidebar)),
+    Some(("Toggle Connections", "ctrl+cmd+s", Shortcut::Sidebar)),
     Some(("Toggle Full Screen", "ctrl+cmd+f", Shortcut::FullScreen)),
 ];
 

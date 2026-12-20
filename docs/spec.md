@@ -21,10 +21,10 @@ File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitor
 
 One Main window, laid out like OpenCode Desktop: a deep-background sidebar on the left and a raised, rounded content panel on the right with a row of Tabs above it. The remote desktop sits inside the panel with a thin inset, which is the "bezel".
 
-- **Sidebar.** A search field at the top ("Connect or search", shows ⌘K) opens the command palette. Below it, a "Sort: Alphabetical" / "Sort: Custom" button switches the order of Groups and their Connections. Alphabetical sorts names without regard to case; Custom uses the saved drag order. Switching modes preserves the custom order, and both the selected mode and custom order survive relaunch. Connections without a Group appear last under "Ungrouped". A Connection with an open Session shows a status dot (green connected, amber connecting or reconnecting). Hovering a row shows two actions: open in a Session window, and edit. The foot has Credentials, Certificates, Settings and a + button (New connection, New group). A toggle next to the traffic lights hides the sidebar (⌃⌘S).
+- **Connection list.** Settings chooses a persistent sidebar (default) or the same list on demand over the desktop. The title bar button and ⌃⌘S toggle the list. Full screen always uses the overlay. The filter matches name, host or Group. Arrows move the selection and Return opens it. Clear the filter to drag. The Connections header has + (New connection, New group) and a sort button. A to Z sorts names without regard to case; Custom uses the saved drag order. Switching modes preserves the custom order, and both the selected mode and custom order survive relaunch. Connections without a Group appear last under "Ungrouped". Only the active Tab's Connection is selected when the filter is idle. Status dots mark connected (green) and connecting or reconnecting (amber) Sessions. Hover actions open in a Session window or edit. The foot has Credentials, Certificates and Settings.
 - **Tabs.** One per Session: status dot, Connection name (or host for a New host), close button. Drag along the row to reorder; drag out of the row and release to open a Session window, including the only Tab. Escape cancels a drag. The row ends with +, which opens the palette. Actions for the current Session sit at the right of the row: Send Ctrl+Alt+Del, Move to new window, Full screen, and a … menu (Mute, Disconnect, Save as Connection for a New host, Copy details). Sign out of Windows joins it once IronRDP can sign out; the pinned revision has no way to.
 - **Status line.** A slim line at the top of the panel: host (mono), username, the live remote size with "Retina", and "Trusted" with a shield when the certificate chain or a Trusted certificate was accepted.
-- **Empty panel.** With no Tab open, including first run, the panel shows the palette's search field inline, with "Type a host name to connect". On first run it also shows an "Add connection" button, and the sidebar reads "No connections yet".
+- **Empty panel.** With no Tab open, the panel focuses the palette's search field inline and shows Add connection. On first run the sidebar reads "No connections yet".
 - Closing the Main window hides it; its Sessions keep running. Clicking the Dock icon or pressing ⌘K shows it again. Launching Bezel opens the Main window with no Tabs.
 
 ### Command palette (⌘K)
@@ -57,7 +57,7 @@ Clicking a Connection, or choosing it in the palette, switches to its existing T
 ### Sign-in
 
 - A Connection with a Credential signs in with it silently.
-- A Connection set to "Ask each time", or a New host, shows a sign-in sheet: pick an existing Credential or type a username and password, with "Save as Credential" (off by default; asks for a name when ticked). A Credential saved there for a Connection becomes that Connection's Credential once the sign-in succeeds.
+- A Connection set to "Ask each time", or a New host, shows a sign-in form inside its Tab or Session window. Switching Tabs preserves the form. Pick an existing Credential or type a username and password, with "Save as Credential" (off by default; asks for a name when ticked). A Credential saved there for a Connection becomes that Connection's Credential once the sign-in succeeds.
 - **Wrong password.** When the server rejects the password, the Tab shows "Sign-in failed for Domain admin" with a password field. Saving updates that Credential in the Keychain for every Connection that uses it, then retries. For a one-off typed password, the sheet simply reappears.
 - Methods, tried automatically with nothing to configure: NLA (CredSSP) with Kerberos, finding the domain controller through DNS SRV records and `/etc/krb5.conf`, then NTLM. If the server has NLA turned off, Bezel connects over TLS and shows the Windows login screen, filling in the Credential when there is one. Servers offering only legacy RDP security without TLS are refused with a clear error.
 - Usernames are entered as one field: `DOMAIN\user`, `user@domain` or `user` (a local account). Bezel splits them for the protocol.
@@ -104,7 +104,9 @@ When the link drops, the last frame dims with "Reconnecting…", the status dot 
 
 ### Settings
 
-Appearance (System, Light, Dark), ⌘ key behaviour, "Remember certificates by default", and Open data folder.
+Settings opens in the Main window's content panel. The tab strip stays available and Sessions keep running. Back, Escape and ⌘W return to the previous Tab or the connect box. Selecting a Tab goes directly to that Session.
+
+Changes save immediately. Workspace has Appearance (System, Light, Dark) and Connection list (Sidebar, On demand). Remote desktop has Command key behaviour and "Remember certificates by default". Library has Open data folder.
 
 ### Diagnostics
 
@@ -126,6 +128,7 @@ appearance = "system"          # system | light | dark
 command_key = "mac-shortcuts"  # mac-shortcuts | windows-key
 remember_certificates = false
 sidebar_sort = "alphabetical"  # alphabetical | custom; defaults to alphabetical when absent
+connection_list = "sidebar"    # sidebar | on-demand; defaults to sidebar when absent
 
 [[groups]]
 id = "g_7k2m"

@@ -1,5 +1,5 @@
-//! Managing the Library from the Main window: the Connection, Group, Credentials, Certificates
-//! and Settings sheets, confirmations, context-menu actions and dragging in the sidebar.
+//! Managing the Library from the Main window: sheets, the Settings page, confirmations,
+//! context-menu actions and dragging in the sidebar.
 
 use std::rc::Rc;
 
@@ -19,18 +19,17 @@ pub enum Sheet {
     Group(GroupForm),
     Credentials(Credentials),
     Certificates,
-    Settings(SettingsSheet),
 }
 
-/// Each setting is saved as soon as it is changed. The sheet shows the Library's settings with
-/// the changes still being saved on top, so a refused one goes back to what is on disk.
+/// Pending writes outlive the page so leaving and coming back doesn't flash stale values.
 #[derive(Default)]
-pub struct SettingsSheet {
+pub struct SettingsPage {
+    pub open: bool,
     saving: Vec<(RequestId, Setting)>,
     pub error: Option<String>,
 }
 
-impl SettingsSheet {
+impl SettingsPage {
     pub fn shown(&self, saved: Settings) -> Settings {
         self.saving
             .iter()
@@ -610,19 +609,33 @@ impl Bezel {
 
     /// ⌘, from any window, the sidebar or the palette.
     pub fn open_settings(&mut self) {
-        if self.library.ready().is_some() && self.ready_to_manage() {
-            self.sheet = Some(Sheet::Settings(SettingsSheet::default()));
+        if self.library.ready().is_none() || !self.ready_to_manage() {
+            return;
         }
+        self.list.dismiss();
+        if self.here.palette.open {
+            self.close_palette();
+        }
+        if !self.settings.open
+            && let Some(id) = self.active
+        {
+            self.release_keys(id);
+        }
+        self.settings.open = true;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings.open = false;
+        self.settings.error = None;
     }
 
     pub fn set_setting(&mut self, setting: Setting) {
-        if !matches!(self.sheet, Some(Sheet::Settings(_))) {
+        if !self.settings.open {
             return;
         }
-        let request = self.apply(Change::Setting(setting));
-        if let (Some(Sheet::Settings(sheet)), Some(request)) = (&mut self.sheet, request) {
-            sheet.error = None;
-            sheet.saving.push((request, setting));
+        if let Some(request) = self.apply(Change::Setting(setting)) {
+            self.settings.error = None;
+            self.settings.saving.push((request, setting));
         }
     }
 
@@ -672,13 +685,21 @@ impl Bezel {
                 }
                 sheet.selected = Selected::Existing(now.clone());
             }
-            Some(Sheet::Certificates | Sheet::Settings(_)) | None => {}
+            Some(Sheet::Certificates) | None => {}
         }
     }
 
-    /// Takes the reply to a sheet's save, after `follow_library`. False when no sheet was
-    /// waiting for it.
-    pub(crate) fn on_sheet_saved(&mut self, id: RequestId, error: Option<&str>) -> bool {
+    /// Takes a pending form or Settings reply after `follow_library`.
+    pub(crate) fn on_management_saved(&mut self, id: RequestId, error: Option<&str>) -> bool {
+        if let Some(index) = self.settings.saving.iter().position(|(saving, _)| *saving == id) {
+            self.settings.saving.remove(index);
+            if self.settings.open
+                && let Some(e) = error
+            {
+                self.settings.error = Some(format!("That setting was not saved. {e}"));
+            }
+            return self.settings.open;
+        }
         match &mut self.sheet {
             Some(Sheet::Connection(form)) if form.saving == Some(id) => {
                 form.saving = None;
@@ -691,12 +712,6 @@ impl Bezel {
                         }
                     }
                     Some(e) => form.error = Some(e.into()),
-                }
-            }
-            Some(Sheet::Settings(sheet)) if sheet.saving.iter().any(|(saving, _)| *saving == id) => {
-                sheet.saving.retain(|(saving, _)| *saving != id);
-                if let Some(e) = error {
-                    sheet.error = Some(format!("That setting was not saved. {e}"));
                 }
             }
             Some(Sheet::Credentials(sheet)) if sheet.saving == Some(id) => {
