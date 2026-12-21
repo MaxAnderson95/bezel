@@ -4,7 +4,7 @@
 
 # Bezel
 
-**A small, fast remote desktop client for Windows machines.**
+**A small, fast remote desktop client for macOS and Windows.**
 
 </div>
 
