@@ -138,7 +138,6 @@ fn outline(s: &Bezel) -> u64 {
     s.active.hash(&mut hash);
     s.settings.open.hash(&mut hash);
     s.list.overlay.hash(&mut hash);
-    s.list.hidden.hash(&mut hash);
     s.sheet.as_ref().map(std::mem::discriminant).hash(&mut hash);
     s.deleting.is_some().hash(&mut hash);
     s.notice.hash(&mut hash);

@@ -1,11 +1,15 @@
 //! The Main window's sidebar: alphabetical or saved custom order for Groups and Connections,
-//! Ungrouped last, status dots, hover actions, context menus and dragging. The on-demand
-//! presentation uses the same list without changing the desktop's size.
+//! Ungrouped last, status dots, hover actions, context menus and dragging. Pinned, it sits
+//! beside the Tabs. Auto hidden, it slides out over them while the pointer is at the window's
+//! left edge or over the list, and the overlay shows the same list to browse with the keyboard;
+//! neither changes the desktop's size.
 
 use std::rc::Rc;
 
-use bezel_core::library::{ConnectionId, ConnectionList, GroupId, Section, SidebarSort, Snapshot};
-use rune::{Cx, Drag, El, Key, KeyEvent, PointerPress, PopupItem, PopupMenu, TextEdit, Tx, col, el, row, text};
+use bezel_core::library::{ConnectionId, GroupId, Section, Setting, SidebarMode, SidebarSort, Snapshot};
+use rune::{
+    Cx, Drag, El, Key, KeyEvent, PointerPress, PopupItem, PopupMenu, TextEdit, Transition, Tx, col, el, row, text,
+};
 use rune_kit::shell::RowStatus;
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Sidebar, SidebarHeader, SidebarRow,
@@ -13,18 +17,30 @@ use rune_kit::{
 };
 use rune_theme_opencode::icons;
 
-use crate::app::{Bezel, Dot, Library, Opening};
+use crate::app::{Bezel, Dot, Library, Opening, SessionId};
 use crate::manage::{Delete, Dragged, DropSection, DropTargets, SidebarDrop, SidebarTargets};
 
 pub const WIDTH: f32 = 224.0;
+/// The strip along the Main window's left edge that slides out the auto-hidden sidebar: the
+/// gap left of the panel, so the pointer reaches it without crossing the remote desktop.
+pub const EDGE: f32 = 8.0;
+/// The floating list's width, as the overlay and as the auto-hidden sidebar slid out.
+const FLOATING: f32 = 304.0;
 
 #[derive(Default)]
 pub struct Browser {
-    pub hidden: bool,
+    /// The list over the Main window with the filter focused, to browse with the keyboard.
     pub overlay: bool,
+    /// The auto-hidden sidebar is slid out over the Tabs.
+    pub peek: bool,
+    /// The pointer is over the slid-out sidebar.
+    hovering: bool,
     pub full_screen: bool,
     pub filter: TextEdit,
     cursor: usize,
+    /// The Connection a click or the arrow keys selected, and the Tab that was showing then. It
+    /// shows as selected until another Tab shows; a double click or Return opens it.
+    picked: Option<(ConnectionId, Option<SessionId>)>,
 }
 
 impl Browser {
@@ -36,10 +52,15 @@ impl Browser {
     }
 
     pub fn dismiss(&mut self) {
-        if self.overlay {
-            let hidden = self.hidden;
+        if self.overlay || self.peek {
             self.reset();
-            self.hidden = hidden;
+        }
+    }
+
+    /// The slid-out sidebar stays while the pointer is over it or its filter has the keyboard.
+    fn settle_peek(&mut self) {
+        if self.peek && !self.hovering && !self.filter.focused {
+            self.dismiss();
         }
     }
 
@@ -62,28 +83,50 @@ impl Browser {
 }
 
 impl Bezel {
-    fn on_demand(&self) -> bool {
-        self.library
-            .ready()
-            .is_some_and(|l| l.settings.connection_list == ConnectionList::OnDemand)
+    fn sidebar_mode(&self) -> Option<SidebarMode> {
+        self.library.ready().map(|l| self.settings.shown(l.settings).sidebar)
     }
 
     pub fn pinned(&self) -> bool {
-        !self.on_demand() && !self.list.hidden
+        self.sidebar_mode().is_none_or(|mode| mode == SidebarMode::Pinned)
     }
 
+    /// ⌃⌘S, the title bar button and the menu item. In the Main window it pins or auto-hides
+    /// the sidebar, saved like any setting. In full screen, which never gives the sidebar room,
+    /// and from a Session window, it shows the overlay instead, or closes it.
     pub fn toggle_sidebar(&mut self) {
         self.show_main();
         if self.here.window != crate::windows::Window::Main {
-            self.list.hidden = false;
-            self.list.overlay = self.list.full_screen || self.on_demand();
+            self.list.overlay = self.list.full_screen || !self.pinned();
         } else if self.list.overlay {
             self.list.dismiss();
-        } else if self.list.full_screen || self.on_demand() {
-            self.close_palette();
-            self.list.overlay = true;
-        } else {
-            self.list.hidden = !self.list.hidden;
+        } else if self.list.full_screen {
+            self.browse_connections();
+        } else if let Some(mode) = self.sidebar_mode() {
+            self.list.dismiss();
+            self.save_setting(Setting::Sidebar(mode.toggled()));
+        }
+    }
+
+    /// The overlay, from the empty panel's Connections button or ⌃⌘S in full screen.
+    pub fn browse_connections(&mut self) {
+        self.close_palette();
+        self.list.reset();
+        self.list.overlay = true;
+    }
+
+    /// Opens a Connection from its row and gives the keyboard to its desktop.
+    fn open_from_list(&mut self, id: &ConnectionId, another: bool, tx: &mut Tx) {
+        self.open(id, Opening::Tab, another);
+        if let Some(id) = self.active {
+            tx.focus(crate::view::desktop_key(id), false);
+        }
+    }
+
+    /// The pointer reached the Main window's left edge with the sidebar auto hidden.
+    fn peek(&mut self) {
+        if !self.list.overlay && !self.here.palette.open && self.sheet.is_none() {
+            self.list.peek = true;
         }
     }
 
@@ -138,32 +181,63 @@ impl Bezel {
     }
 }
 
+/// The list floating over the Main window's left side: the overlay, or the auto-hidden sidebar
+/// slid out.
 pub fn overlay(s: &Bezel, k: &Kit, cx: &Cx<Bezel>, layer: &mut Vec<El>) {
-    if !s.list.overlay {
-        return;
+    let floating = |panel: El| {
+        k.elevate(
+            panel.w(FLOATING).pt(8.0).radius(k.radius.lg).fill(k.c.bg_base),
+            &k.elevation.overlay,
+        )
+    };
+    if s.list.overlay {
+        let panel = sidebar(s, k, cx)
+            .role("dialog")
+            .label("Connections")
+            .modal(true, |s: &mut Bezel| s.list.dismiss())
+            .on_key_preview(|s: &mut Bezel, e: &KeyEvent, tx: &mut Tx| match e.key {
+                Key::Command('s' | '\u{13}' | 'k' | 't' | ',' | '1'..='9' | '[' | ']' | '{' | '}') => s.on_key(e, tx),
+                _ => false,
+            });
+        layer.push(
+            col()
+                .key("connection-overlay")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .padding(8.0)
+                .pt(crate::tabs::TITLEBAR)
+                .child(floating(panel)),
+        );
+    } else if s.list.peek && !s.pinned() && !cx.is_full_screen() {
+        // Its own padding joins the left edge to the list, so the pointer stays inside while it
+        // crosses from one to the other.
+        layer.push(
+            col()
+                .key("sidebar-peek")
+                .pin(Some(0.0), Some(crate::tabs::TITLEBAR), None, Some(0.0))
+                .px(EDGE)
+                .pb(EDGE)
+                .on_hover_change(|s: &mut Bezel, inside, _: &mut Tx| {
+                    s.list.hovering = inside;
+                    s.list.settle_peek();
+                })
+                .transition(Transition::offset(-FLOATING, 0.0).combined(Transition::opacity()))
+                .child(floating(sidebar(s, k, cx).role("region").label("Connections"))),
+        );
     }
-    let panel = sidebar(s, k, cx)
-        .role("dialog")
-        .label("Connections")
-        .modal(true, |s: &mut Bezel| s.list.dismiss())
-        .on_key_preview(|s: &mut Bezel, e: &KeyEvent, tx: &mut Tx| match e.key {
-            Key::Command('s' | '\u{13}' | 'k' | 't' | ',' | '1'..='9' | '[' | ']' | '{' | '}') => s.on_key(e, tx),
-            _ => false,
+}
+
+/// The strip along the Main window's left edge that slides the auto-hidden sidebar out.
+pub fn edge() -> El {
+    el().key("sidebar-edge")
+        .pin(Some(0.0), Some(crate::tabs::TITLEBAR), None, Some(0.0))
+        .w(EDGE)
+        .on_hover_change(|s: &mut Bezel, inside, _: &mut Tx| {
+            if inside {
+                s.peek();
+            }
         })
-        .w(304.0)
-        .pt(8.0)
-        .radius(k.radius.lg)
-        .fill(k.c.bg_base);
-    layer.push(
-        col()
-            .key("connection-overlay")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(8.0)
-            .pt(crate::tabs::TITLEBAR)
-            .child(k.elevate(panel, &k.elevation.overlay)),
-    );
 }
 
 pub fn sidebar(s: &Bezel, k: &Kit, cx: &Cx<Bezel>) -> El {
@@ -243,7 +317,11 @@ fn search(s: &Bezel, k: &Kit) -> El {
             s.list.cursor = 0;
             tx.scroll_to_instant("sidebar-scroll", 0.0, 0.0);
         })
-        .on_key(Bezel::filter_key);
+        .on_key(Bezel::filter_key)
+        .on_blur(|s: &mut Bezel, _: &mut Tx| {
+            s.list.filter.focused = false;
+            s.list.settle_peek();
+        });
     let field = if s.list.filter.text.is_empty() {
         field
     } else {
@@ -312,6 +390,8 @@ fn connections(s: &Bezel, snapshot: &Snapshot, k: &Kit, cx: &Cx<Bezel>) -> Sideb
             .flat_map(|s| &s.connections)
             .nth(s.list.cursor)
             .map(|c| &c.id)
+    } else if let Some((id, _)) = s.list.picked.as_ref().filter(|(_, tab)| *tab == s.active) {
+        Some(id)
     } else {
         s.current()
             .and_then(|id| s.session(id))
@@ -439,18 +519,22 @@ fn connection_row(
         };
         sidebar_row = sidebar_row.status(RowStatus::Other(el().size(7.0, 7.0).radius(3.5).fill(color)));
     }
-    let (open, menu, drag) = (id.clone(), id.clone(), id.clone());
+    let (pick, open, enter, menu, drag) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     let targets = targets.clone();
+    // A click or an arrow key selects; a double click or Return opens, and ⌥ opens another
+    // Session of a Connection that is already open.
     let mut built = sidebar_row
-        // ⌥-click opens another Session of a Connection that is already open.
-        .on_select(move |s: &mut Bezel, tx: &mut Tx| {
-            s.open(&open, Opening::Tab, tx.mods().alt);
-            if let Some(id) = s.active {
-                tx.focus(crate::view::desktop_key(id), false);
-            }
-        })
+        .on_select(move |s: &mut Bezel, _: &mut Tx| s.list.picked = Some((pick.clone(), s.active)))
+        .on_double_click(move |s: &mut Bezel, tx: &mut Tx| s.open_from_list(&open, tx.mods().alt, tx))
         .build(k)
         .key(id.to_string())
+        .on_key(move |s: &mut Bezel, e: &KeyEvent, tx: &mut Tx| {
+            let open = e.key == Key::Enter && !e.mods.cmd && !e.mods.ctrl && !e.mods.shift;
+            if open {
+                s.open_from_list(&enter, e.mods.alt, tx);
+            }
+            open
+        })
         .help(format!("{} · {host}", connection.name))
         .on_secondary_press(move |s: &mut Bezel, press: PointerPress, tx: &mut Tx| {
             let Some(snapshot) = s.library.ready() else { return };
@@ -576,7 +660,6 @@ fn foot(s: &Bezel, k: &Kit) -> El {
                 .w_full()
                 .center_y()
                 .child(link("Credentials", "sidebar-credentials", |s| s.open_credentials(None)))
-                .child(link("Certificates", "sidebar-certificates", Bezel::open_certificates))
                 .child(el().grow(1.0))
                 .child(settings),
         )

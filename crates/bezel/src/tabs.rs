@@ -42,7 +42,8 @@ fn icon_button(glyph: &'static rune::Icon, label: &str) -> IconButton {
 }
 
 pub fn titlebar(s: &Bezel, k: &Kit, cx: &mut Cx<Bezel>, layer: &mut Vec<El>) -> El {
-    let pinned = s.pinned() && !cx.is_full_screen();
+    let full = cx.is_full_screen();
+    let pinned = s.pinned() && !full;
     let toggle = icon_button(
         if pinned {
             &icons::LAYOUT_LEFT_FULL
@@ -51,7 +52,11 @@ pub fn titlebar(s: &Bezel, k: &Kit, cx: &mut Cx<Bezel>, layer: &mut Vec<El>) -> 
         },
         "",
     )
-    .label(if pinned { "Hide connections" } else { "Show connections" })
+    .label(match (full, pinned) {
+        (true, _) => "Show connections",
+        (false, true) => "Auto-hide sidebar",
+        (false, false) => "Pin sidebar",
+    })
     .shortcut("⌃⌘S")
     .on_press(Bezel::toggle_sidebar)
     .build(k)

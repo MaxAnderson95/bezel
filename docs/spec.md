@@ -21,7 +21,7 @@ File or image clipboard, microphone, RD Gateway, `.rdp` import, multiple monitor
 
 One Main window, laid out like OpenCode Desktop: a deep-background sidebar on the left and a raised, rounded content panel on the right with a row of Tabs above it. The remote desktop sits inside the panel with a thin inset, which is the "bezel".
 
-- **Connection list.** Settings chooses a persistent sidebar (default) or the same list on demand over the desktop. The title bar button and ⌃⌘S toggle the list. Full screen always uses the overlay. The filter matches name, host or Group. Arrows move the selection and Return opens it. Clear the filter to drag. The Connections header has + (New connection, New group) and a sort button. A to Z sorts names without regard to case; Custom uses the saved drag order. Switching modes preserves the custom order, and both the selected mode and custom order survive relaunch. Connections without a Group appear last under "Ungrouped". Only the active Tab's Connection is selected when the filter is idle. Status dots mark connected (green) and connecting or reconnecting (amber) Sessions. Hover actions open in a Session window or edit. The foot has Credentials, Certificates and Settings.
+- **Sidebar.** Settings chooses Pinned (default), beside the Tabs, or Auto hidden: the sidebar slides out over the desktop while the pointer is at the Main window's left edge or over the list, stays while its filter has the keyboard, and slides away once the pointer leaves or a Connection is picked. Neither changes the desktop's size. The title bar button, the menu item and ⌃⌘S switch between Pinned and Auto hidden and save the setting. Full screen never shows the sidebar: there ⌃⌘S and the empty panel's Connections button open the list as an overlay with the filter focused. The filter matches name, host or Group. Arrows move the selection and Return opens it. Clear the filter to drag. The Connections header has + (New connection, New group) and a sort button. A to Z sorts names without regard to case; Custom uses the saved drag order. Switching modes preserves the custom order, and both the selected mode and custom order survive relaunch. Connections without a Group appear last under "Ungrouped". Only the active Tab's Connection is selected when the filter is idle. Status dots mark connected (green) and connecting or reconnecting (amber) Sessions. Hover actions open in a Session window or edit. The foot has Credentials and Settings.
 - **Tabs.** One per Session: status dot, Connection name (or host for a New host), close button. Drag along the row to reorder; drag out of the row and release to open a Session window, including the only Tab. Escape cancels a drag. The row ends with +, which opens the palette. Actions for the current Session sit at the right of the row: Send Ctrl+Alt+Del, Move to new window, Full screen, and a … menu (Mute, Disconnect, Save as Connection for a New host, Copy details). Sign out of Windows joins it once IronRDP can sign out; the pinned revision has no way to.
 - **Status line.** A slim line at the top of the panel: host (mono), username, the live remote size with "Retina", and "Trusted" with a shield when the certificate chain or a Trusted certificate was accepted.
 - **Empty panel.** With no Tab open, the panel focuses the palette's search field inline and shows Add connection. On first run the sidebar reads "No connections yet".
@@ -34,7 +34,7 @@ A floating box over the current window with a scrim. Typing matches, in this ord
 1. **Open**: Sessions already open, by name or host. Return switches to that Tab or Session window.
 2. **Saved**: Connections, by name or host, showing their Credential name.
 3. **New host**: "Connect to "<text>"", which connects to exactly what was typed (`host`, `host:port` or an IP).
-4. **Manage**: Edit <Connection>…, Credentials…, Certificates…, Settings….
+4. **Manage**: Edit <Connection>…, Credentials…, Settings….
 
 Return opens the selection in a new Tab (or switches to it if already open). ⌘Return opens it in a Session window. ⌥Return edits it. ⌥ with a Connection that is already open opens a second Session. Esc closes.
 
@@ -44,7 +44,7 @@ A Tab becomes a Session window by dragging it out of the tab row or choosing "Mo
 
 ### Opening a Connection
 
-Clicking a Connection, or choosing it in the palette, switches to its existing Tab or Session window if one exists; otherwise it opens a new Tab. ⌥-click opens another Session regardless.
+In the sidebar a click or the arrow keys select a Connection; a double click or Return opens it. Opening a Connection, or choosing it in the palette, switches to its existing Tab or Session window if one exists; otherwise it opens a new Tab. ⌥ with the double click or Return opens another Session regardless.
 
 ### Closing and quitting
 
@@ -70,7 +70,7 @@ When the server's certificate chains to an authority the Mac trusts and matches 
 - **A Trusted certificate exists and matches.** Connect silently.
 - **A Trusted certificate exists and does not match.** A danger-toned dialog: "<host> has a different certificate", the date it was trusted, the old fingerprint struck through, the new one, issuer and issue date. Don't connect is the default; Trust new certificate… is styled as dangerous and asks for confirmation, then replaces the Trusted certificate.
 
-The Certificates window lists Trusted certificates (host, fingerprint, issuer, expiry, date remembered) and removes them.
+The Trusted certificates dialog opens from Settings (Remote desktop > Trusted certificates > Manage…) and takes 80% of the window's height. It has a search by host name, Clear all… (which confirms, then forgets every Trusted certificate) and one line per Trusted certificate: host and port, issuer and expiry, and Remove. A disclosure on each line shows its SHA-256 fingerprint and the date it was remembered.
 
 ### Credentials window
 
@@ -106,7 +106,7 @@ When the link drops, the last frame dims with "Reconnecting…", the status dot 
 
 Settings opens in the Main window's content panel. The tab strip stays available and Sessions keep running. Back, Escape and ⌘W return to the previous Tab or the connect box. Selecting a Tab goes directly to that Session.
 
-Changes save immediately. Workspace has Appearance (System, Light, Dark) and Connection list (Sidebar, On demand). Remote desktop has Command key behaviour and "Remember certificates by default". Library has Open data folder.
+Changes save immediately. Workspace has Appearance (System, Light, Dark) and Sidebar (Pinned, Auto hidden). Remote desktop has Command key behaviour, "Remember certificates by default" and Trusted certificates, which opens the Trusted certificates dialog. Library has Open data folder.
 
 ### Diagnostics
 
@@ -128,7 +128,7 @@ appearance = "system"          # system | light | dark
 command_key = "mac-shortcuts"  # mac-shortcuts | windows-key
 remember_certificates = false
 sidebar_sort = "alphabetical"  # alphabetical | custom; defaults to alphabetical when absent
-connection_list = "sidebar"    # sidebar | on-demand; defaults to sidebar when absent
+connection_list = "sidebar"    # the Sidebar setting: sidebar (Pinned) | on-demand (Auto hidden); defaults to sidebar when absent
 
 [[groups]]
 id = "g_7k2m"

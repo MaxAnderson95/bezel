@@ -28,7 +28,7 @@ if echo "$rpaths" | grep -qF "path $sparkle_dir "; then
   install_name_tool -delete_rpath "$sparkle_dir" "$app/Contents/MacOS/bezel.new"
 fi
 mv -f "$app/Contents/MacOS/bezel.new" "$app/Contents/MacOS/bezel"
-cp assets/Bezel.icns "$app/Contents/Resources/Bezel.icns"
+cp assets/Bezel.icns assets/Assets.car "$app/Contents/Resources/"
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 rm -rf "$sparkle"
 cp -R "$sparkle_dir/Sparkle.framework" "$sparkle"
@@ -47,6 +47,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleExecutable</key><string>bezel</string>
   <key>CFBundleIconFile</key><string>Bezel</string>
+  <key>CFBundleIconName</key><string>Bezel</string>
   <key>CFBundleIdentifier</key><string>tech.maxanderson.bezel</string>
   <key>CFBundleName</key><string>Bezel</string>
   <key>CFBundlePackageType</key><string>APPL</string>

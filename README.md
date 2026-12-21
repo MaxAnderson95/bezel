@@ -32,7 +32,7 @@ Press ⌘K, type a host name (`dc01.corp.lan`, `dc01:3390` or an IP address) and
 
 The same ⌘K palette finds open Sessions and saved Connections by name or host: Return opens or switches to one, and ⌘Return opens it in its own window. ⌥Return edits a saved Connection, or opens another Session of one already open. ⌘1 to ⌘9 and ⇧⌘[ / ⇧⌘] switch Tabs, ⌘W disconnects one, and ⌃⌘F goes full screen. Drag a Tab off the tab row, or choose Move to new window, to give a Session its own window; Move to main window or dragging it back onto the tab row makes it a Tab again.
 
-Settings (⌘,) → Connection list lets you keep a sidebar or browse on demand. Click the sidebar button or press ⌃⌘S to show or hide Connections. In full screen the list always opens over the desktop. Filter by name, host or Group, then use the arrow keys and Return. The list opens a Tab by default. ⌥-click opens another Tab for the same Connection.
+Settings (⌘,) → Sidebar keeps your Connections pinned beside your Tabs or auto hidden, sliding out when you point at the window's left edge. Click the sidebar button or press ⌃⌘S to switch between the two. In full screen, ⌃⌘S opens the list over the desktop. Filter by name, host or Group, then use the arrow keys and Return. Click a Connection to select it and double-click (or press Return) to open it in a Tab. ⌥-double-click opens another Tab for the same Connection.
 
 Use + beside Connections to add a Connection or Group. Clicking a Connection signs in with its Credential, or asks for a username and password when it is set to "Ask each time". Right-click a Connection or Group for Edit, Duplicate, Move to group, Rename and Delete. Clear the filter to drag Connections between Groups. Switch A to Z to Custom to reorder Groups and Connections.
 

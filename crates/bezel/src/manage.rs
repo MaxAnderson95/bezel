@@ -18,7 +18,13 @@ pub enum Sheet {
     Connection(ConnectionForm),
     Group(GroupForm),
     Credentials(Credentials),
-    Certificates,
+    Certificates(Certificates),
+}
+
+pub struct Certificates {
+    pub search: TextEdit,
+    /// The hosts and ports whose fingerprint and date remembered are showing.
+    pub expanded: Vec<(String, u16)>,
 }
 
 /// Pending writes outlive the page so leaving and coming back doesn't flash stale values.
@@ -101,6 +107,8 @@ pub enum Delete {
     Connection(ConnectionId),
     Group(GroupId),
     Credential(CredentialId),
+    /// Every Trusted certificate.
+    Certificates,
 }
 
 /// A sidebar row or Group carried by the pointer, `dx`, `dy` from where it was pressed.
@@ -492,6 +500,10 @@ impl Bezel {
                 }
                 Change::DeleteCredential(id)
             }
+            Delete::Certificates => {
+                let Some(snapshot) = self.library.ready() else { return };
+                Change::ForgetCertificates(snapshot.trusted_certificates.clone())
+            }
         };
         self.apply(change);
     }
@@ -604,7 +616,23 @@ impl Bezel {
     }
 
     pub fn open_certificates(&mut self) {
-        self.sheet = Some(Sheet::Certificates);
+        self.sheet = Some(Sheet::Certificates(Certificates {
+            search: focused(""),
+            expanded: Vec::new(),
+        }));
+    }
+
+    /// Shows or hides the fingerprint and date remembered of the Trusted certificate.
+    pub fn toggle_certificate(&mut self, host: &str, port: u16) {
+        let Some(Sheet::Certificates(sheet)) = &mut self.sheet else {
+            return;
+        };
+        match sheet.expanded.iter().position(|(h, p)| h == host && *p == port) {
+            Some(index) => {
+                sheet.expanded.remove(index);
+            }
+            None => sheet.expanded.push((host.to_owned(), port)),
+        }
     }
 
     /// ⌘, from any window, the sidebar or the palette.
@@ -630,9 +658,14 @@ impl Bezel {
     }
 
     pub fn set_setting(&mut self, setting: Setting) {
-        if !self.settings.open {
-            return;
+        if self.settings.open {
+            self.save_setting(setting);
         }
+    }
+
+    /// Saves a setting and shows it at once, from the Settings page or a shortcut. Showing it in
+    /// the commit the click or key made, not when the Store replies, lets what it changes animate.
+    pub(crate) fn save_setting(&mut self, setting: Setting) {
         if let Some(request) = self.apply(Change::Setting(setting)) {
             self.settings.error = None;
             self.settings.saving.push((request, setting));
@@ -685,7 +718,7 @@ impl Bezel {
                 }
                 sheet.selected = Selected::Existing(now.clone());
             }
-            Some(Sheet::Certificates) | None => {}
+            Some(Sheet::Certificates(_)) | None => {}
         }
     }
 
