@@ -10,8 +10,6 @@
 
 <img src="assets/screenshots/main.png" alt="Bezel's Main window in dark mode, with the Connections sidebar, four Tabs and a remote desktop, and a second Session in its own window">
 
-The screenshot uses made-up hosts.
-
 ## Install
 
 **macOS 13 or newer, Apple silicon:** download `Bezel-<version>-macos-arm64.dmg` from the [latest release](https://github.com/MaxAnderson95/bezel/releases/latest), open it, and drag Bezel to Applications. It updates itself.
