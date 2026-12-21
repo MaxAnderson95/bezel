@@ -10,13 +10,9 @@ Bezel is an RDP client written in Rust with [Rune](https://github.com/anomalyco/
 
 </div>
 
-<img src="assets/screenshots/palette.png" alt="Bezel's Main window in dark mode, with the Connections sidebar, a row of Tabs and the ⌘K palette open over a remote desktop">
+<img src="assets/screenshots/main.png" alt="Bezel's Main window in dark mode, with the Connections sidebar, four Tabs and a remote desktop">
 
-| Auto-hidden sidebar | Certificate check |
-| :---: | :---: |
-| <img src="assets/screenshots/sidebar.png" alt="Bezel in light mode with the auto-hidden sidebar slid out over a remote desktop" width="420"> | <img src="assets/screenshots/certificate.png" alt="Bezel asking whether to trust a server's self-signed certificate, with its SHA-256 fingerprint" width="420"> |
-
-The screenshots use made-up hosts, and the remote desktop is a placeholder.
+The screenshot uses made-up hosts, and the remote desktop is a placeholder.
 
 ## Install
 
