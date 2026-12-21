@@ -4,7 +4,7 @@
 
 # Bezel
 
-**A small, fast remote desktop client for reaching Windows machines from your Mac.**
+**A small, fast remote desktop client for reaching Windows machines from your Mac or PC.**
 
 Bezel is an RDP client written in Rust with [Rune](https://github.com/anomalyco/rune) and [IronRDP](https://github.com/Devolutions/IronRDP). It keeps your servers in a sidebar, opens each one in a Tab, and draws the remote desktop one remote pixel per screen pixel on Retina displays, resizing it as the window resizes.
 
@@ -16,6 +16,10 @@ The screenshot uses made-up hosts, and the remote desktop is a placeholder.
 
 ## Install
 
+Bezel runs on macOS and Windows. The guide below is written for the Mac and its keys.
+
+### macOS
+
 You need a Mac on macOS 13 or newer. The release is for Apple silicon; on an Intel Mac, build from source.
 
 1. Download `Bezel-<version>-macos-arm64.dmg` (for example `Bezel-v0.5.0-macos-arm64.dmg`) from the [latest release](https://github.com/MaxAnderson95/bezel/releases/latest). `SHA256SUMS` in the same release lists its checksum.
@@ -26,6 +30,10 @@ You need a Mac on macOS 13 or newer. The release is for Apple silicon; on an Int
 Bezel updates itself with [Sparkle](https://sparkle-project.org). It checks for a new release once a day and asks before installing one; while a Session is open, or when an update arrives while you are working in another app, the tab row shows **Update to X.Y.Z** instead of interrupting. Bezel > Check for Updates… looks now, and Settings > Updates has the installed version, **Check Now**, and switches for automatic checks and for installing updates automatically when Bezel quits. Copies built before the first release with Sparkle don't update themselves; install that release by hand once.
 
 Upgrading from a build before Developer ID signing? macOS asks once per saved Credential whether Bezel may read its Keychain item; choose **Always Allow**.
+
+### Windows
+
+Each release also has `Bezel-<version>-windows-x64.zip` with `bezel.exe` for 64-bit Windows. There's no installer: unzip it anywhere and run `bezel.exe`. The build isn't code signed, so SmartScreen may warn the first time you run it; choose **More info**, then **Run anyway**. It doesn't update itself, so download the new zip from the [latest release](https://github.com/MaxAnderson95/bezel/releases/latest) to update.
 
 ## Use
 
@@ -49,9 +57,13 @@ Settings (⌘,) opens in the Main window and saves changes immediately. Click a 
 
 ## Files
 
+On macOS:
+
 - `~/Library/Application Support/Bezel/bezel.toml` holds Connections, Groups, Credential names and usernames, settings and remembered certificates. It can be edited by hand; Bezel never overwrites a copy it can't read.
 - Passwords live only in the Keychain, one item per Credential named `tech.maxanderson.bezel.<credential id>`. Builds before the Developer ID signed release named them `io.github.maxanderson95.bezel.<credential id>`; Bezel moves each one the first time it needs it, and macOS asks for your login password once per Credential.
 - `~/Library/Logs/Bezel` holds a daily log, kept for a week, with no passwords in it. "Copy details" under a connection error copies what the log would need.
+
+On Windows, `bezel.toml` is in `%USERPROFILE%\.local\share\bezel`, passwords are in Windows Credential Manager, and the logs are in `%USERPROFILE%\.local\state\bezel`.
 
 ## Build from source
 
@@ -65,7 +77,7 @@ cargo test --workspace            # runs the tests
 scripts/icon.sh                   # rebuilds the app icon from assets/Bezel.icon (needs Xcode 26)
 ```
 
-The first macOS build downloads Sparkle 2.11.0 into `target/sparkle`. Set `CODESIGN_IDENTITY` to sign with one of your own identities instead of ad hoc. An ad hoc build is a different app to the Keychain, so macOS asks before it reads a Credential saved by a release, and again after each rebuild. The code also builds on Linux so CI keeps it portable, but only macOS is supported.
+The first macOS build downloads Sparkle 2.11.0 into `target/sparkle`. Set `CODESIGN_IDENTITY` to sign with one of your own identities instead of ad hoc. An ad hoc build is a different app to the Keychain, so macOS asks before it reads a Credential saved by a release, and again after each rebuild. On Windows, `cargo build --release -p bezel` builds `target\release\bezel.exe`. The code also builds on Linux so CI keeps it portable, but there is no Linux release.
 
 Releases are built by GitHub Actions from annotated `v*` tags.
 
