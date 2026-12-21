@@ -658,7 +658,7 @@ impl Bezel {
         if self
             .library
             .ready()
-            .is_some_and(|old| old.settings.connection_list != snapshot.settings.connection_list)
+            .is_some_and(|old| old.settings.sidebar != snapshot.settings.sidebar)
         {
             self.list.reset();
         }

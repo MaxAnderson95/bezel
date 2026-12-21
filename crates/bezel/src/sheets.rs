@@ -1,8 +1,9 @@
 //! Library views in the Main window: the Settings page, management sheets and confirmations.
 
 use bezel_core::keys::CommandKey;
-use bezel_core::library::{Appearance, ConnectionList, Credential, Setting, Snapshot};
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use bezel_core::library::{Appearance, Credential, Setting, SidebarMode, Snapshot};
+use bezel_core::trust::TrustedCertificate;
+use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Switch,
     TextInput,
@@ -10,17 +11,26 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::app::{Bezel, today};
-use crate::manage::{ConnectionForm, Credentials, Delete, GroupForm, Selected, Sheet, default_name};
+use crate::manage::{Certificates, ConnectionForm, Credentials, Delete, GroupForm, Selected, Sheet, default_name};
 use crate::view::{buttons, credential_picker, date, fact, fact_el, fingerprint_text, grouped, picker};
 
-pub fn sheet(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
+pub fn sheet(s: &Bezel, k: &Kit, cx: &Cx<Bezel>, layer: &mut Vec<El>) {
     let Some(snapshot) = s.library.ready() else { return };
     match &s.sheet {
         None => {}
         Some(Sheet::Connection(form)) => connection(form, snapshot, k, layer),
         Some(Sheet::Group(form)) => group(form, k, layer),
         Some(Sheet::Credentials(sheet)) => credentials(sheet, snapshot, k, layer),
-        Some(Sheet::Certificates) => certificates(snapshot, k, layer),
+        Some(Sheet::Certificates(sheet)) => {
+            // The dialog is 80% of the window's height whatever the list holds, so it keeps
+            // its size as the search narrows the list.
+            let window = cx.layout_with(if cx.is_full_screen() { "full-screen" } else { "window" }, |r| r[3]);
+            let header = cx.layout_with("certificates-dialog/header", |r| r[3]);
+            let body = window
+                .zip(header)
+                .map(|(window, header)| (window * 0.8 - header).max(160.0));
+            certificates(sheet, snapshot, k, body, layer)
+        }
     }
 }
 
@@ -462,65 +472,93 @@ pub fn updated_ago(updated: time::Date, today: time::Date) -> String {
     }
 }
 
-fn certificates(snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
-    let mut list = col().key("certificates-list").role("list").w_full().gap(8.0);
-    if snapshot.trusted_certificates.is_empty() {
-        list = list.child(
-            text("No trusted certificates yet. Select Remember this certificate when you connect to add one here.")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .wrap()
-                .w_full(),
-        );
+/// The Trusted certificates matching the search, one line each, with the fingerprint behind a
+/// disclosure. `height` is the body's, once the window and header are laid out.
+fn certificates(sheet: &Certificates, snapshot: &Snapshot, k: &Kit, height: Option<f32>, layer: &mut Vec<El>) {
+    let all = &snapshot.trusted_certificates;
+    let search = TextInput::new(&sheet.search)
+        .label("Search certificates")
+        .placeholder("Host name")
+        .leading_icon(k.glyph.search)
+        .width(None)
+        .on_edit(|s: &mut Bezel| match &mut s.sheet {
+            Some(Sheet::Certificates(sheet)) => &mut sheet.search,
+            _ => &mut s.scratch,
+        })
+        .build(k)
+        .key("certificates-search");
+    let clear = Button::new("Clear all…")
+        .disabled(all.is_empty())
+        .on_press(|s: &mut Bezel| s.ask_delete(Delete::Certificates))
+        .build(k)
+        .key("certificates-clear");
+    let query = sheet.search.text.trim().to_lowercase();
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|c| query.is_empty() || format!("{}:{}", c.host, c.port).to_lowercase().contains(&query))
+        .collect();
+    let mut list = col()
+        .key("certificates-list")
+        .role("list")
+        .w_full()
+        .radius(k.radius.lg)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_weak);
+    for (index, certificate) in shown.iter().enumerate() {
+        if index > 0 {
+            list = list.child(el().w_full().h(1.0).fill(k.c.border_weak));
+        }
+        let expanded = sheet
+            .expanded
+            .iter()
+            .any(|(host, port)| *host == certificate.host && *port == certificate.port);
+        list = list.child(certificate_row(certificate, expanded, k));
     }
-    for certificate in &snapshot.trusted_certificates {
-        let (host, port, sha256) = (certificate.host.clone(), certificate.port, certificate.sha256);
-        list = list.child(
-            col()
-                .key(format!("certificate-{host}:{port}"))
-                .role("listitem")
-                .w_full()
-                .gap(8.0)
-                .padding(12.0)
-                .radius(k.radius.md)
-                .fill(k.c.bg_base)
-                .border(1.0, k.c.border_weak)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(rune::icon(&icons::SHIELD, 16.0).color(k.c.icon_muted))
-                        .child(
-                            text(format!("{host}:{port}"))
-                                .font(k.ty.mono)
-                                .color(k.c.text_base)
-                                .grow(1.0)
-                                .shrink()
-                                .truncate(),
-                        )
-                        .child(
-                            Button::new("Remove")
-                                .variant(ButtonVariant::Ghost)
-                                .control_size(ControlSize::Small)
-                                .on_press(move |s: &mut Bezel| s.forget_certificate(host.clone(), port, sha256))
-                                .build(k),
-                        ),
-                )
-                .child(fact_el(k, "SHA-256", fingerprint_text(k, &grouped(certificate.sha256))))
-                .child(fact(k, "Issued by", certificate.issuer.clone()))
-                .child(fact(k, "Expires", date(certificate.not_after)))
-                .child(fact(k, "Remembered", date(certificate.remembered))),
-        );
-    }
-    let body = col()
+    let empty = match (all.is_empty(), shown.is_empty()) {
+        (true, _) => {
+            Some("No trusted certificates yet. Select Remember this certificate when you connect to add one here.")
+        }
+        (false, true) => Some("No matches"),
+        (false, false) => None,
+    };
+    let content = match empty {
+        Some(message) => text(message)
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full()
+            .px(4.0)
+            .key("certificates-empty"),
+        None => list,
+    };
+    let mut body = col()
         .w_full()
         .shrink()
         .min_h(0.0)
+        .gap(12.0)
         .px(16.0)
         .pb(16.0)
-        .scroll(Default::default())
-        .child(list);
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(search.grow(1.0).shrink())
+                .child(clear),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(Default::default())
+                .scroll_edge_fade(12.0)
+                .child(content),
+        );
+    if let Some(height) = height {
+        body = body.h(height);
+    }
     Dialog::new("certificates", "Trusted certificates")
         .description("Bezel connects to these hosts without asking while they present the same certificate.")
         .open(true)
@@ -529,6 +567,85 @@ fn certificates(snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
         .on_close(Bezel::close_sheet)
         .child(body)
         .build(k, layer);
+}
+
+fn certificate_row(certificate: &TrustedCertificate, expanded: bool, k: &Kit) -> El {
+    let (host, port, sha256) = (certificate.host.clone(), certificate.port, certificate.sha256);
+    let toggle = {
+        let host = host.clone();
+        IconButton::new(if expanded {
+            &icons::CHEVRON_DOWN
+        } else {
+            &icons::CHEVRON_RIGHT
+        })
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Details")
+        .expanded(expanded)
+        .on_press(move |s: &mut Bezel| s.toggle_certificate(&host, port))
+        .build(k)
+        .key("details")
+    };
+    let remove = Button::new("Remove")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press({
+            let host = host.clone();
+            move |s: &mut Bezel| s.forget_certificate(host.clone(), port, sha256)
+        })
+        .build(k)
+        .key("remove");
+    let summary = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(toggle)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(format!("{host}:{port}"))
+                        .font(k.ty.mono)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(format!(
+                        "{} · Expires {}",
+                        certificate.issuer,
+                        date(certificate.not_after)
+                    ))
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted)
+                    .truncate(),
+                ),
+        )
+        .child(remove);
+    let mut item = col()
+        .key(format!("certificate-{host}:{port}"))
+        .role("listitem")
+        .label(format!("{host}:{port}"))
+        .w_full()
+        .gap(10.0)
+        .px(8.0)
+        .py(8.0)
+        .child(summary);
+    if expanded {
+        item = item.child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .pl(32.0)
+                .pr(8.0)
+                .pb(4.0)
+                .child(fact_el(k, "SHA-256", fingerprint_text(k, &grouped(sha256))))
+                .child(fact(k, "Remembered", date(certificate.remembered))),
+        );
+    }
+    item
 }
 
 fn settings_section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
@@ -618,13 +735,13 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
         |index| Setting::Appearance(APPEARANCES[index].0),
     )
     .key("settings-appearance");
-    let list = segmented(
-        "Connection list",
-        &["Sidebar", "On demand"],
-        usize::from(shown.connection_list == ConnectionList::OnDemand),
-        |index| Setting::ConnectionList([ConnectionList::Sidebar, ConnectionList::OnDemand][index]),
+    let sidebar = segmented(
+        "Sidebar",
+        &["Pinned", "Auto hidden"],
+        usize::from(shown.sidebar == SidebarMode::AutoHidden),
+        |index| Setting::Sidebar([SidebarMode::Pinned, SidebarMode::AutoHidden][index]),
     )
-    .key("settings-list");
+    .key("settings-sidebar");
     let command_key = segmented(
         "Command key",
         &COMMAND_KEYS.map(|(_, label)| label),
@@ -642,6 +759,15 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
         .on_toggle(move |s: &mut Bezel| s.set_setting(Setting::RememberCertificates(!remember)))
         .build(k)
         .key("settings-remember");
+    let certificates = Button::new("Manage…")
+        .on_press(Bezel::open_certificates)
+        .build(k)
+        .key("settings-certificates");
+    let trusted = match snapshot.trusted_certificates.len() {
+        0 => "None remembered yet.".to_owned(),
+        1 => "Bezel connects to 1 host without asking.".to_owned(),
+        n => format!("Bezel connects to {n} hosts without asking."),
+    };
     let folder = Button::new("Open data folder")
         .icon(&icons::FOLDER)
         .on_press(Bezel::open_data_folder)
@@ -658,13 +784,15 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
                 appearance,
             ),
             setting(
-                "settings-list-row",
-                "Connection list",
-                match shown.connection_list {
-                    ConnectionList::Sidebar => "Keep the list beside your tabs. ⌃⌘S hides it.",
-                    ConnectionList::OnDemand => "Press ⌃⌘S to browse over the desktop.",
+                "settings-sidebar-row",
+                "Sidebar",
+                match shown.sidebar {
+                    SidebarMode::Pinned => "Keep your connections beside your tabs. ⌃⌘S auto-hides them.",
+                    SidebarMode::AutoHidden => {
+                        "Point at the window's left edge to show your connections. ⌃⌘S pins them."
+                    }
                 },
-                list,
+                sidebar,
             ),
         ],
     );
@@ -686,6 +814,12 @@ pub fn settings(s: &Bezel, snapshot: &Snapshot, k: &Kit, narrow: bool) -> El {
                 "Remember certificates by default",
                 "Preselect Remember when you verify a new certificate.",
                 remember,
+            ),
+            setting(
+                "settings-certificates-row",
+                "Trusted certificates",
+                &trusted,
+                certificates,
             ),
         ],
     );
@@ -831,6 +965,15 @@ pub fn confirm(s: &Bezel, k: &Kit, layer: &mut Vec<El>) {
                 ),
             };
             (format!("Delete {name}?"), description, "Delete credential")
+        }
+        Delete::Certificates => {
+            let description = match snapshot.trusted_certificates.len() {
+                1 => "Bezel will ask you to verify this host's certificate the next time you connect.".into(),
+                n => format!(
+                    "Bezel will ask you to verify the certificates of these {n} hosts the next time you connect."
+                ),
+            };
+            ("Clear all trusted certificates?".into(), description, "Clear all")
         }
     };
     let body = col().w_full().px(16.0).pb(16.0).child(buttons(

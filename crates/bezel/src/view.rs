@@ -6,10 +6,12 @@
 use bezel_core::library::{Credential, CredentialId};
 use bezel_core::trust::{Certificate, Fingerprint, Question};
 use bezel_rdp::{Ended, Input, MouseButton};
-use rune::{Cx, El, Phase as DragPhase, PointerButton, PopupMenu, Tx, col, el, icon, row, text};
+use rune::{
+    Cx, El, Phase as DragPhase, PointerButton, PopupMenu, SpringPair, Transition, Tx, col, el, icon, row, text,
+};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Keybind, Kit, Select, SelectAppearance, Spinner,
-    TextInput,
+    Button, ButtonVariant, Checkbox, CheckboxColors, ControlSize, Dialog, Field, Keybind, Kit, Select,
+    SelectAppearance, Spinner, TextInput,
 };
 use rune_theme_opencode::icons;
 
@@ -33,7 +35,7 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
     let full = cx.is_full_screen();
     let mut layer = Vec::new();
     sidebar::overlay(s, k, cx, &mut layer);
-    sheets::sheet(s, k, &mut layer);
+    sheets::sheet(s, k, cx, &mut layer);
     let current = s.current().and_then(|id| s.session(id));
     let mut content = match current {
         Some(session) => stage(s, session, k, scale, &mut layer),
@@ -110,10 +112,20 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
     } else {
         let mut body = row().w_full().grow(1.0).min_h(0.0);
         if s.pinned() {
-            body = body.child(sidebar::sidebar(s, k, cx));
+            // Pinning and unpinning slide it in and out as the auto-hidden sidebar does, while
+            // the panel springs into or out of its room on the same spring.
+            body = body.child(
+                sidebar::sidebar(s, k, cx).transition(
+                    Transition::offset(-sidebar::WIDTH, 0.0)
+                        .combined(Transition::opacity())
+                        .springs(SpringPair::new(k.motion.disclosure, k.motion.disclosure)),
+                ),
+            );
         }
         body = body.child(
             col()
+                .key("stage")
+                .token_motion(k.motion.disclosure)
                 .grow(1.0)
                 .min_w(0.0)
                 .h_full()
@@ -122,7 +134,12 @@ fn main_window(s: &Bezel, cx: &mut Cx<Bezel>) -> El {
                 .pl(if s.pinned() { 0.0 } else { 8.0 })
                 .child(panel),
         );
-        col().w_full().h_full().fill(k.c.bg_deep).child(titlebar).child(body)
+        let window = col().w_full().h_full().fill(k.c.bg_deep).child(titlebar).child(body);
+        if s.pinned() {
+            window
+        } else {
+            window.child(sidebar::edge())
+        }
     };
     rune_kit::root(
         window
@@ -328,16 +345,17 @@ fn empty(s: &Bezel, k: &Kit) -> El {
                 .key("add-connection"),
         );
         if !library.connections.is_empty() && (!s.pinned() || s.list.full_screen) {
-            actions = actions
-                .child(el().grow(1.0))
-                .child(
-                    Button::new("Connections")
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(Bezel::toggle_sidebar)
-                        .build(k)
-                        .key("browse"),
-                )
-                .child(Keybind::new(&["⌃", "⌘", "S"]).build(k));
+            actions = actions.child(el().grow(1.0)).child(
+                Button::new("Connections")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(Bezel::browse_connections)
+                    .build(k)
+                    .key("browse"),
+            );
+            // Out of full screen, ⌃⌘S pins the sidebar instead.
+            if s.list.full_screen {
+                actions = actions.child(Keybind::new(&["⌃", "⌘", "S"]).build(k));
+            }
         }
         column = column.child(actions);
     }
@@ -666,6 +684,22 @@ fn sign_in_card(s: &Bezel, session: &Session, sign_in: &SignIn, k: &Kit) -> El {
 /// The sign-in picker's choice for typing a username and password.
 const TYPE_IT: &str = "Enter manually";
 
+/// Every checkbox in Bezel. The kit draws an empty box with its weakest edge and a checked one
+/// in a faint fill, which both vanish on Bezel's panels. Here the empty box's edge is the muted
+/// icon colour, at least 3:1 against the panel in light and dark (WCAG 1.4.11), and a checked
+/// box is solid with an inverse mark.
+fn checkbox(k: &Kit, checkbox: Checkbox) -> El {
+    let mut kit = k.clone();
+    kit.c.border_weak = k.c.icon_muted;
+    kit.c.border_hover = k.c.icon_muted;
+    kit.metrics.checkbox = Some(CheckboxColors {
+        fill: k.c.icon_base,
+        border: k.c.icon_base,
+        mark: k.c.icon_inverse,
+    });
+    checkbox.build(&kit)
+}
+
 fn sign_in_row(k: &Kit, label: &str, control: El) -> El {
     row()
         .w_full()
@@ -709,11 +743,13 @@ fn sign_in_fields(id: SessionId, sign_in: &SignIn, k: &Kit) -> El {
     );
     let mut fields = col().w_full().gap(10.0).child(username).child(password).child(
         row().w_full().pl(88.0).child(
-            Checkbox::new(sign_in.save)
-                .label("Save as credential")
-                .on_toggle(move |s: &mut Bezel| s.toggle_save_credential(id))
-                .build(k)
-                .key("sign-in-save"),
+            checkbox(
+                k,
+                Checkbox::new(sign_in.save)
+                    .label("Save as credential")
+                    .on_toggle(move |s: &mut Bezel| s.toggle_save_credential(id)),
+            )
+            .key("sign-in-save"),
         ),
     );
     if sign_in.save {
@@ -831,7 +867,7 @@ fn certificate_dialog(id: SessionId, prompt: &Prompt, k: &Kit, library: &Library
                 .px(16.0)
                 .pb(16.0)
                 .child(facts(k, certificate))
-                .child(remember.build(k).key("certificate-remember"))
+                .child(checkbox(k, remember).key("certificate-remember"))
                 .child(buttons(
                     Button::new("Cancel").on_press(refuse).build(k),
                     Button::new("Trust and connect")

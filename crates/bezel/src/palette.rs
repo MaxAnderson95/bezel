@@ -47,7 +47,6 @@ pub enum Item {
     NewHost(String),
     Edit(ConnectionId),
     Credentials,
-    Certificates,
     Settings,
 }
 
@@ -59,7 +58,6 @@ impl Item {
             Self::Edit(id) => format!("palette-edit-{id}"),
             Self::NewHost(_) => "palette-new-host".into(),
             Self::Credentials => "palette-credentials".into(),
-            Self::Certificates => "palette-certificates".into(),
             Self::Settings => "palette-settings".into(),
         }
     }
@@ -150,11 +148,7 @@ pub fn rows(query: &str, sessions: &[Session], library: Option<&Snapshot>) -> Ve
         }
     }
     if library.is_some() {
-        for (item, title) in [
-            (Item::Credentials, "Credentials…"),
-            (Item::Certificates, "Certificates…"),
-            (Item::Settings, "Settings…"),
-        ] {
+        for (item, title) in [(Item::Credentials, "Credentials…"), (Item::Settings, "Settings…")] {
             if hit(&[title]) {
                 rows.push(Row {
                     section: Section::Manage,
@@ -284,11 +278,6 @@ impl Bezel {
                     self.open_credentials(None);
                 }
             }
-            (Item::Certificates, _) => {
-                if self.ready_to_manage() {
-                    self.open_certificates();
-                }
-            }
             (Item::Settings, _) => self.open_settings(),
         }
     }
@@ -359,7 +348,6 @@ fn row_el(s: &Bezel, entry: &Row, index: usize, selected: bool, k: &Kit) -> El {
         Item::NewHost(_) => &icons::ARROW_RIGHT,
         Item::Edit(_) => &icons::PENCIL_LINE,
         Item::Credentials => &icons::LOCK,
-        Item::Certificates => &icons::SHIELD,
         Item::Settings => &icons::SETTINGS_GEAR,
     };
     let mut line = row()
@@ -610,7 +598,6 @@ mod tests {
                 (Section::Saved, "dc02"),
                 (Section::Saved, "fs01"),
                 (Section::Manage, "Credentials…"),
-                (Section::Manage, "Certificates…"),
                 (Section::Manage, "Settings…"),
             ]
         );

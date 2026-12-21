@@ -2,7 +2,7 @@
 //! own Library, so a render never shows the person's data.
 
 use bezel_core::address::Address;
-use bezel_core::library::{Connection, ConnectionList, Credential, Group, SidebarSort, Snapshot};
+use bezel_core::library::{Connection, Credential, Group, SidebarMode, SidebarSort, Snapshot};
 use bezel_core::trust::{Certificate, Fingerprint, Question, TrustedCertificate};
 use bezel_rdp::{CertificateRequest, Ended};
 use rune::TextEdit;
@@ -61,9 +61,12 @@ pub const SCENES: &[Scene] = &[
         s.library = Library::Ready(snapshot);
         tab(s, connected(1, &dc01()));
     }),
-    ("sidebar-hidden", |s| {
-        s.library = Library::Ready(library());
-        s.list.hidden = true;
+    ("sidebar-peek", |s| {
+        let mut snapshot = library();
+        snapshot.settings.sidebar = SidebarMode::AutoHidden;
+        s.library = Library::Ready(snapshot);
+        tabs(s);
+        s.list.peek = true;
     }),
     ("tabs", |s| {
         s.library = Library::Ready(library());
@@ -83,10 +86,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("connections", |s| {
         let mut snapshot = library();
-        snapshot.settings.connection_list = ConnectionList::OnDemand;
+        snapshot.settings.sidebar = SidebarMode::AutoHidden;
         s.library = Library::Ready(snapshot);
         tabs(s);
-        s.toggle_sidebar();
+        s.browse_connections();
     }),
     ("filtered", |s| {
         s.library = Library::Ready(library());
@@ -94,9 +97,9 @@ pub const SCENES: &[Scene] = &[
         s.list.filter = TextEdit::new("infra");
         s.list.filter.focused = true;
     }),
-    ("on-demand", |s| {
+    ("auto-hidden", |s| {
         let mut snapshot = library();
-        snapshot.settings.connection_list = ConnectionList::OnDemand;
+        snapshot.settings.sidebar = SidebarMode::AutoHidden;
         s.library = Library::Ready(snapshot);
         tabs(s);
     }),
@@ -269,8 +272,22 @@ pub const SCENES: &[Scene] = &[
         s.notice = Some("Bezel couldn't save that change. The disk is full.".into());
     }),
     ("certificates", |s| {
-        s.library = Library::Ready(library());
+        s.library = Library::Ready(certificates());
         s.open_certificates();
+        s.toggle_certificate("fs01.corp.lan", 3389);
+    }),
+    ("certificates-search", |s| {
+        s.library = Library::Ready(certificates());
+        s.open_certificates();
+        if let Some(crate::manage::Sheet::Certificates(sheet)) = &mut s.sheet {
+            sheet.search = TextEdit::new("web");
+            sheet.search.focused = true;
+        }
+    }),
+    ("certificates-clear", |s| {
+        s.library = Library::Ready(certificates());
+        s.open_certificates();
+        s.ask_delete(Delete::Certificates);
     }),
     ("settings", |s| {
         s.library = Library::Ready(library());
@@ -435,6 +452,42 @@ fn library() -> Snapshot {
         trusted_certificates: vec![trusted()],
         ..Snapshot::default()
     }
+}
+
+/// The fixture Library with a Trusted certificate for each of twelve hosts, more than the
+/// Certificates dialog shows at once.
+fn certificates() -> Snapshot {
+    let mut snapshot = library();
+    let hosts = [
+        ("dc01.corp.lan", "CORP Issuing CA 01"),
+        ("dc02.corp.lan", "CORP Issuing CA 01"),
+        ("ca01.corp.lan", "CORP Root CA"),
+        ("fs02.corp.lan", "CORP Issuing CA 01"),
+        ("web01.corp.lan", "CORP Issuing CA 02"),
+        ("web02.corp.lan", "CORP Issuing CA 02"),
+        ("sql01.corp.lan", "CORP Issuing CA 02"),
+        ("jump.corp.example", "CORP Issuing CA 01"),
+        ("lab-win11", "lab-win11"),
+        ("10.0.0.5", "10.0.0.5"),
+        ("build-01.north-america.example.test", "CORP Issuing CA 02"),
+    ];
+    for (index, (host, issuer)) in hosts.into_iter().enumerate() {
+        let certificate = Certificate {
+            sha256: Fingerprint::of(host.as_bytes()),
+            subject: host.into(),
+            issuer: issuer.into(),
+            self_signed: host == issuer,
+            not_before: date!(2026 - 03 - 14),
+            not_after: date!(2027 - 06 - 30) + time::Duration::days(index as i64 * 9),
+        };
+        snapshot.trusted_certificates.push(TrustedCertificate::new(
+            host,
+            3389,
+            &certificate,
+            date!(2026 - 10 - 03) + time::Duration::days(index as i64 * 5),
+        ));
+    }
+    snapshot
 }
 
 fn trusted() -> TrustedCertificate {

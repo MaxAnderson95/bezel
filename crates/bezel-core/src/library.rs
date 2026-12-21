@@ -143,15 +143,30 @@ pub struct Settings {
     /// The default of the certificate dialog's "Remember this certificate".
     pub remember_certificates: bool,
     pub sidebar_sort: SidebarSort,
-    pub connection_list: ConnectionList,
+    /// Written `connection_list`, as every Bezel reads it.
+    #[serde(rename = "connection_list")]
+    pub sidebar: SidebarMode,
 }
 
+/// Whether the Main window's sidebar keeps its place beside the Tabs or slides out over them
+/// when the pointer reaches the window's left edge. Written `sidebar` and `on-demand`, as every
+/// Bezel reads them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ConnectionList {
+pub enum SidebarMode {
     #[default]
-    Sidebar,
-    OnDemand,
+    #[serde(rename = "sidebar")]
+    Pinned,
+    #[serde(rename = "on-demand")]
+    AutoHidden,
+}
+
+impl SidebarMode {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Pinned => Self::AutoHidden,
+            Self::AutoHidden => Self::Pinned,
+        }
+    }
 }
 
 /// One setting changed, leaving the others as they are on disk.
@@ -161,7 +176,7 @@ pub enum Setting {
     CommandKey(CommandKey),
     RememberCertificates(bool),
     SidebarSort(SidebarSort),
-    ConnectionList(ConnectionList),
+    Sidebar(SidebarMode),
 }
 
 impl Settings {
@@ -171,7 +186,7 @@ impl Settings {
             Setting::CommandKey(command_key) => self.command_key = command_key,
             Setting::RememberCertificates(remember) => self.remember_certificates = remember,
             Setting::SidebarSort(sort) => self.sidebar_sort = sort,
-            Setting::ConnectionList(mode) => self.connection_list = mode,
+            Setting::Sidebar(mode) => self.sidebar = mode,
         }
         self
     }
@@ -305,6 +320,10 @@ pub enum Change {
         port: u16,
         sha256: Fingerprint,
     },
+    /// Forgets each Trusted certificate the list showed in one save, refused as a whole if the
+    /// file holds a different certificate for any of their hosts and ports. A certificate
+    /// remembered for another host since the list was shown is kept.
+    ForgetCertificates(Vec<TrustedCertificate>),
     /// Its Credential and Group must exist.
     AddConnection(Connection),
     /// Changes the fields where `edited` differs from `original`, the Connection as the person
@@ -601,6 +620,15 @@ impl File {
                     )));
                 }
                 self.trusted_certificates.retain(|t| !t.item.is_for(&host, port));
+            }
+            Change::ForgetCertificates(shown) => {
+                for certificate in shown {
+                    self.change(Change::ForgetCertificate {
+                        host: certificate.host,
+                        port: certificate.port,
+                        sha256: certificate.sha256,
+                    })?;
+                }
             }
             Change::AddConnection(connection) => {
                 let connection = self.checked(connection)?;
@@ -1236,6 +1264,12 @@ mod tests {
         };
         assert_eq!(library.snapshot().settings, expected);
         assert_eq!(open(&path).snapshot().settings, expected);
+        library
+            .apply(Change::Setting(Setting::Sidebar(SidebarMode::AutoHidden)))
+            .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("connection_list = \"on-demand\"\n"), "{text}");
+        assert_eq!(open(&path).snapshot().settings.sidebar, SidebarMode::AutoHidden);
     }
 
     #[test]
@@ -1965,6 +1999,40 @@ remembered = 2026-10-03
         library.apply(forget(1)).unwrap();
         assert!(open(&path).snapshot().trusted_certificates.is_empty());
         library.apply(forget(1)).unwrap();
+    }
+
+    #[test]
+    fn forgetting_all_keeps_what_the_list_did_not_show() {
+        let (_dir, path) = temp_path();
+        let mut library = open(&path);
+        library.apply(remember(trusted("fs01.corp.lan", 1))).unwrap();
+        library.apply(remember(trusted("dc01.corp.lan", 2))).unwrap();
+        let shown = library.snapshot().trusted_certificates;
+        let mut other = open(&path);
+        other.apply(remember(trusted("ca01.corp.lan", 3))).unwrap();
+        other
+            .apply(Change::RememberCertificate {
+                certificate: trusted("dc01.corp.lan", 4),
+                replacing: Some(trusted("dc01.corp.lan", 2).sha256),
+            })
+            .unwrap();
+        // dc01's certificate was replaced since the list was shown, so nothing is forgotten.
+        assert!(matches!(
+            library.apply(Change::ForgetCertificates(shown)),
+            Err(LibraryError::Stale(_))
+        ));
+        assert_eq!(open(&path).snapshot().trusted_certificates.len(), 3);
+        let shown: Vec<_> = library
+            .snapshot()
+            .trusted_certificates
+            .into_iter()
+            .filter(|t| t.host != "ca01.corp.lan")
+            .collect();
+        library.apply(Change::ForgetCertificates(shown)).unwrap();
+        assert_eq!(
+            open(&path).snapshot().trusted_certificates,
+            vec![trusted("ca01.corp.lan", 3)]
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bezel_core::keys::{CommandKey, Keyboard, Scancode};
-use bezel_core::library::{Group, GroupId, Library as Store_, Setting};
+use bezel_core::library::{Group, GroupId, Library as Store_, Setting, SidebarMode};
 use bezel_core::secrets::MemorySecrets;
 use rune::{Env, Mods, Runtime};
 
@@ -706,6 +706,15 @@ fn assert_shows(menu: &rune::PopupMenu) {
     );
 }
 
+fn double_click(rt: &mut Runtime<Bezel>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 fn press(rt: &mut Runtime<Bezel>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
     rt.pointer_down(x, y);
@@ -828,6 +837,31 @@ fn deleting_a_credential_makes_its_connections_ask() {
 }
 
 #[test]
+fn clear_all_forgets_every_trusted_certificate() {
+    let Fixture { mut bezel, _alive, .. } = fixture();
+    for host in ["dc01.corp.lan", "dc02.corp.lan"] {
+        let certificate = bezel_core::trust::Certificate {
+            sha256: bezel_core::trust::Fingerprint::of(host.as_bytes()),
+            subject: host.into(),
+            issuer: host.into(),
+            self_signed: true,
+            not_before: today(),
+            not_after: today(),
+        };
+        bezel.apply(Change::RememberCertificate {
+            certificate: TrustedCertificate::new(host, 3389, &certificate, today()),
+            replacing: None,
+        });
+    }
+    wait_until(&mut bezel, |b| snapshot(b).trusted_certificates.len() == 2);
+    bezel.open_certificates();
+    bezel.ask_delete(Delete::Certificates);
+    bezel.delete();
+    wait_until(&mut bezel, |b| snapshot(b).trusted_certificates.is_empty());
+    assert!(matches!(bezel.sheet, Some(Sheet::Certificates(_))));
+}
+
+#[test]
 fn the_credentials_sheet_changes_a_password_for_every_connection() {
     let Fixture {
         mut bezel,
@@ -866,6 +900,23 @@ fn settle(rt: &mut Runtime<Bezel>, done: impl Fn(&Bezel) -> bool) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
+}
+
+#[test]
+fn the_arrows_select_connections_and_return_opens_the_selected_one() {
+    let Fixture { bezel, _alive, .. } = fixture();
+    let mut rt = Runtime::new(bezel, crate::view::view, (1024.0, 700.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    press(&mut rt, "n_dc01");
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.sessions.is_empty(), "the arrows only select");
+    enter(&mut rt, Mods::default());
+    let tab = rt.state.active.expect("Return opened a Tab");
+    assert_eq!(rt.state.session(tab).unwrap().to.name, "dc02");
 }
 
 #[test]
@@ -909,10 +960,10 @@ fn dragging_moves_connections_between_groups_and_reorders_groups() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let (x, y) = rt.find("n_lab").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1.0 / 60.0);
+    press(&mut rt, "n_lab");
+    assert!(rt.state.sessions.is_empty(), "one click only selects");
+    rt.frame(1.0);
+    double_click(&mut rt, "n_lab");
     let tab = rt.state.active.expect("lab opened in a Tab");
     assert!(matches!(screen(&rt.state, tab), Screen::SignIn(_)));
     assert_eq!(rt.state.session(tab).unwrap().to.name, "lab");
@@ -1105,9 +1156,35 @@ fn full_screen_hides_the_sidebar_and_tab_row_until_the_top_edge() {
     assert!(rt.find("tabs").is_none());
 }
 
+/// A few frames into pinning (or unpinning), the sidebar is partway in (or out) from the left
+/// edge and the panel partway across, moving the same way.
+fn assert_slides(rt: &mut Runtime<Bezel>, opening: bool) {
+    let mut last: Option<(f32, f32)> = None;
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+        let sidebar = rt
+            .presented("sidebar-column")
+            .expect("the sidebar, entering or leaving")
+            .0[0];
+        let panel = rt.presented("panel").unwrap().0[0];
+        assert!(
+            -crate::sidebar::WIDTH < sidebar && sidebar < 0.0,
+            "the sidebar is partway: {sidebar}"
+        );
+        assert!(
+            8.0 < panel && panel < crate::sidebar::WIDTH,
+            "the panel is partway: {panel}"
+        );
+        if let Some((sidebar_before, panel_before)) = last {
+            assert_eq!(sidebar > sidebar_before, opening);
+            assert_eq!(panel > panel_before, opening);
+        }
+        last = Some((sidebar, panel));
+    }
+}
+
 #[test]
-fn on_demand_connections_filter_and_switch_without_resizing_the_desktop() {
-    use bezel_core::library::ConnectionList;
+fn the_auto_hidden_sidebar_slides_out_at_the_left_edge_without_resizing_the_desktop() {
     let Fixture { mut bezel, _alive, .. } = fixture();
     let a = live_tab(&mut bezel, "n_dc01", None, 701);
     let b = live_tab(&mut bezel, "n_dc02", None, 702);
@@ -1119,10 +1196,8 @@ fn on_demand_connections_filter_and_switch_without_resizing_the_desktop() {
     }
     let pinned = rt.state.area_of(Window::Main).unwrap();
     shortcut(&mut rt, command(','));
-    rt.state.set_setting(Setting::ConnectionList(ConnectionList::OnDemand));
-    settle(&mut rt, |b| {
-        snapshot(b).settings.connection_list == ConnectionList::OnDemand
-    });
+    rt.state.set_setting(Setting::Sidebar(SidebarMode::AutoHidden));
+    settle(&mut rt, |b| snapshot(b).settings.sidebar == SidebarMode::AutoHidden);
     assert_eq!(
         rt.state.area_of(Window::Main),
         Some(pinned),
@@ -1140,14 +1215,40 @@ fn on_demand_connections_filter_and_switch_without_resizing_the_desktop() {
         rt.presented("area")
     );
     assert!(rt.find("sidebar-column").is_none());
-    press(&mut rt, "sidebar-toggle");
-    typed(&mut rt, "InfRA");
-    assert_eq!(rt.state.list.filter.text, "InfRA");
-    assert!(rt.find("n_dc01").is_some() && rt.find("n_lab").is_none());
+
+    let (x, y) = rt.find("sidebar-edge").expect("the left edge");
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("sidebar-peek").is_some(),
+        "the left edge slides the sidebar out"
+    );
+    let (rx, ry) = rt.find("n_dc01").expect("the list");
+    rt.pointer_move(rx, ry);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("sidebar-peek").is_some(),
+        "it stays while the pointer is over it"
+    );
     assert_eq!(rt.state.area_of(Window::Main), Some(full));
-    enter(&mut rt, Mods::default());
+    rt.pointer_move(600.0, 300.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.find("sidebar-peek").is_none(), "leaving it slides it away");
+
+    rt.pointer_move(x, y);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (rx, ry) = rt.find("n_dc01").unwrap();
+    rt.pointer_move(rx, ry);
+    press(&mut rt, "n_dc01");
+    assert_eq!(rt.state.active, Some(b), "one click only selects");
+    rt.frame(1.0);
+    double_click(&mut rt, "n_dc01");
     assert_eq!(rt.state.active, Some(a));
-    assert!(!rt.state.list.overlay);
+    assert!(!rt.state.list.peek, "picking a Connection slides it away");
     assert_eq!(rt.state.tabs().map(|s| s.id).collect::<Vec<_>>(), [a, b]);
     assert_eq!(engine(&rt.state, a), 701);
     assert_eq!(
@@ -1155,21 +1256,33 @@ fn on_demand_connections_filter_and_switch_without_resizing_the_desktop() {
             .unwrap()
             .snapshot()
             .settings
-            .connection_list,
-        ConnectionList::OnDemand
+            .sidebar,
+        SidebarMode::AutoHidden
     );
-    let mut show = command('s');
-    show.mods.ctrl = true;
-    shortcut(&mut rt, show);
-    typed(&mut rt, "127.0");
-    rt.key(KeyEvent {
-        key: Key::Down,
-        mods: Mods::default(),
-    });
-    rt.frame(0.0);
-    enter(&mut rt, Mods::default());
-    assert_eq!(rt.state.active, Some(b));
+
+    // The title bar button pins it again, sliding it in, and the desktop gives it its room.
+    press(&mut rt, "sidebar-toggle");
+    assert_slides(&mut rt, true);
+    settle(&mut rt, |b| snapshot(b).settings.sidebar == SidebarMode::Pinned);
+    assert!(rt.find("sidebar-column").is_some());
+    assert!(rt.find("sidebar-edge").is_none());
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.area_of(Window::Main), Some(pinned));
+    press(&mut rt, "sidebar-toggle");
+    assert_slides(&mut rt, false);
+    settle(&mut rt, |b| snapshot(b).settings.sidebar == SidebarMode::AutoHidden);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     assert_eq!(rt.state.area_of(Window::Main), Some(full));
+    // ⌃⌘S does the same, showing the change before the Store saves it.
+    let mut toggle = command('s');
+    toggle.mods.ctrl = true;
+    shortcut(&mut rt, toggle);
+    assert!(rt.state.pinned());
+    settle(&mut rt, |b| snapshot(b).settings.sidebar == SidebarMode::Pinned);
 }
 
 #[test]
@@ -1239,7 +1352,7 @@ fn switching_while_signing_in_preserves_each_form_and_last_close_returns_to_typi
     let mut rt = Runtime::new(bezel, crate::view::view, (640.0, 420.0), Env::new(false, 1.0));
     rt.frame(0.0);
     typed(&mut rt, "alice");
-    press(&mut rt, "n_lab");
+    double_click(&mut rt, "n_lab");
     typed(&mut rt, "bob");
     let b = rt.state.active.unwrap();
     assert_ne!(a, b);
