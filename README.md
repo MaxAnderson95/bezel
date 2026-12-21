@@ -8,7 +8,7 @@
 
 </div>
 
-<img src="assets/screenshots/main.png" alt="Bezel's Main window in dark mode, with the Connections sidebar, four Tabs and a remote desktop">
+<img src="assets/screenshots/main.png" alt="Bezel's Main window in dark mode, with the Connections sidebar, four Tabs and a remote desktop, and a second Session in its own window">
 
 The screenshot uses made-up hosts.
 
