@@ -3,15 +3,19 @@
 
 use ironrdp_pdu::geometry::{InclusiveRectangle as Region, Rectangle};
 use rune_image::Pixels;
+use smallvec::SmallVec;
+
+const MAX_REGIONS: usize = 8;
 
 pub(crate) struct Framebuffer {
     pixels: Pixels,
     back: Vec<u8>,
     width: u16,
     height: u16,
-    dirty: Option<Region>,
-    /// Where the recycled back buffer lags the published frame.
-    stale: Option<Region>,
+    /// While pending, these changes are in `back`. After publish, the recycled buffer
+    /// needs the same regions copied back from the published frame.
+    damage: SmallVec<[Region; MAX_REGIONS]>,
+    pending: bool,
 }
 
 impl Framebuffer {
@@ -21,8 +25,8 @@ impl Framebuffer {
             back: Vec::new(),
             width: 0,
             height: 0,
-            dirty: None,
-            stale: None,
+            damage: SmallVec::new(),
+            pending: false,
         }
     }
 
@@ -31,25 +35,28 @@ impl Framebuffer {
     pub fn apply(&mut self, width: u16, height: u16, region: Region, packed: &[u32]) -> bool {
         let resized = (width, height) != (self.width, self.height);
         let len = usize::from(width) * usize::from(height) * 4;
-        let stale = self.stale.take();
         if resized {
             self.width = width;
             self.height = height;
             self.back.clear();
             self.back.resize(len, 0);
-            self.dirty = Some(Region {
+            // Clearing the desktop also changes pixels outside the update.
+            self.damage.clear();
+            self.damage.push(Region {
                 left: 0,
                 top: 0,
                 right: width - 1,
                 bottom: height - 1,
             });
-        } else if let Some(stale) = stale {
+        } else if !self.pending {
             if packed.len() == len / 4 {
                 self.back.resize(len, 0);
             } else {
                 self.pixels.with_rgba(|_, _, front| {
                     if self.back.len() == len {
-                        repair(&mut self.back, front, width, &stale);
+                        for stale in &self.damage {
+                            repair(&mut self.back, front, width, stale);
+                        }
                     } else {
                         // Rune can return an empty buffer while a renderer still holds a frame.
                         self.back.clear();
@@ -57,12 +64,19 @@ impl Framebuffer {
                     }
                 });
             }
+            self.damage.clear();
         }
         blit(&mut self.back, width, &region, packed);
-        self.dirty = Some(match &self.dirty {
-            Some(dirty) => dirty.union(&region),
-            None => region,
-        });
+        if !resized && !self.damage.contains(&region) {
+            if self.damage.len() == MAX_REGIONS {
+                let bounds = Region::union_all(&self.damage).union(&region);
+                self.damage.clear();
+                self.damage.push(bounds);
+            } else {
+                self.damage.push(region);
+            }
+        }
+        self.pending = true;
         resized
     }
 
@@ -71,12 +85,27 @@ impl Framebuffer {
     }
 
     pub fn publish(&mut self) {
-        let Some(dirty) = self.dirty.take() else { return };
+        if !self.pending {
+            return;
+        }
+        if self.damage.len() > 1 {
+            // Avoid extra row copies for dense or overlapping updates. Split the repair
+            // only when it saves more than half the bounding box.
+            let bounds = Region::union_all(&self.damage);
+            if area(&bounds) <= 2 * self.damage.iter().map(area).sum::<u64>() {
+                self.damage.clear();
+                self.damage.push(bounds);
+            }
+        }
         self.back = self
             .pixels
             .replace(self.width.into(), self.height.into(), std::mem::take(&mut self.back));
-        self.stale = Some(dirty);
+        self.pending = false;
     }
+}
+
+fn area(region: &Region) -> u64 {
+    u64::from(region.width()) * u64::from(region.height())
 }
 
 fn repair(back: &mut [u8], front: &[u8], width: u16, region: &Region) {
@@ -111,6 +140,15 @@ fn blit(back: &mut [u8], width: u16, region: &Region, packed: &[u32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn region(left: u16, top: u16, right: u16, bottom: u16) -> Region {
+        Region {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
 
     #[test]
     fn regions_land_in_place_as_opaque_rgba() {
@@ -180,17 +218,12 @@ mod tests {
     fn disjoint_updates_in_one_batch_survive_recycling() {
         let pixels = Pixels::new();
         let mut fb = Framebuffer::new(pixels.clone());
-        let region = |left, top, right, bottom| Region {
-            left,
-            top,
-            right,
-            bottom,
-        };
         fb.apply(5, 4, region(0, 0, 4, 3), &[0; 20]);
         fb.publish();
         fb.apply(5, 4, region(1, 2, 1, 3), &[0xFF0000; 2]);
         fb.apply(5, 4, region(3, 0, 3, 1), &[0x00FF00; 2]);
         fb.publish();
+        assert_eq!(fb.damage.iter().map(area).sum::<u64>(), 4);
         fb.apply(5, 4, region(0, 0, 0, 0), &[0x0000FF]);
         fb.publish();
         let rgba = pixels.to_rgba().unwrap().2;
@@ -203,6 +236,54 @@ mod tests {
             };
             assert_eq!(*px, expected);
         }
+    }
+
+    #[test]
+    fn batched_updates_match_an_unrecycled_desktop() {
+        let pixels = Pixels::new();
+        let mut fb = Framebuffer::new(pixels.clone());
+        let mut expected = [[0; 4]; 32 * 16];
+        let mut color = 0;
+        let mut batch = |regions: &[Region]| {
+            for r in regions {
+                color += 1;
+                let mut packed = Vec::new();
+                for y in r.top..=r.bottom {
+                    for x in r.left..=r.right {
+                        packed.push(u32::from_be_bytes([0, color, x as u8, y as u8]));
+                        expected[usize::from(y * 32 + x)] = [color, x as u8, y as u8, 255];
+                    }
+                }
+                fb.apply(32, 16, r.clone(), &packed);
+                assert!(!fb.damage.spilled());
+            }
+            fb.publish();
+            assert_eq!(pixels.to_rgba().unwrap().2, expected.as_flattened());
+            fb.damage.len()
+        };
+
+        let full = || region(0, 0, 31, 15);
+        let origin = || region(0, 0, 0, 0);
+        let far = || region(28, 12, 31, 15);
+        batch(&[full()]);
+        assert_eq!(batch(&[origin(), far(), origin()]), 2);
+        batch(&[]);
+        assert_eq!(batch(&[region(2, 2, 7, 8), region(4, 6, 11, 9)]), 1);
+        let scattered: Vec<_> = (0..16).map(|i| region(2 * i, i, 2 * i, i)).collect();
+        batch(&scattered);
+        batch(&[region(1, 8, 3, 8)]);
+        pixels
+            .with_rgba(|_, _, old| {
+                let snapshot = old.to_vec();
+                batch(&[origin(), far()]);
+                batch(&[region(12, 4, 15, 7)]);
+                assert_eq!(old, snapshot);
+            })
+            .unwrap();
+        batch(&[far(), full(), origin()]);
+        batch(&[far(), origin()]);
+        batch(&[full()]);
+        batch(&[region(1, 8, 3, 8)]);
     }
 
     #[test]
