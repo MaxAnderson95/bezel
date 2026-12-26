@@ -3,6 +3,7 @@
 //! Credential ID. Tables, and keys inside known tables, that this version doesn't know are
 //! carried through every save so a later Bezel's data and hand edits survive.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -263,14 +264,23 @@ impl Snapshot {
         if self.settings.sidebar_sort == SidebarSort::Alphabetical {
             sections.sort_by_cached_key(|s| s.group.unwrap().name.to_lowercase());
         }
+        // For a handful of Groups or lookups, scanning costs less than building a hash table.
+        let by_group = (sections.len() > 16 && self.connections.len() > 16).then(|| {
+            let mut index = HashMap::with_capacity(sections.len());
+            for (i, section) in sections.iter().enumerate() {
+                // A hand-edited file can repeat a Group ID. The first Group in display order wins.
+                index.entry(&section.group.unwrap().id).or_insert(i);
+            }
+            index
+        });
         let mut ungrouped = Vec::new();
         for connection in &self.connections {
-            let section = connection
-                .group
-                .as_ref()
-                .and_then(|id| sections.iter_mut().find(|s| s.group.is_some_and(|g| &g.id == id)));
+            let section = connection.group.as_ref().and_then(|id| match &by_group {
+                Some(index) => index.get(id).copied(),
+                None => sections.iter().position(|s| &s.group.unwrap().id == id),
+            });
             match section {
-                Some(section) => section.connections.push(connection),
+                Some(index) => sections[index].connections.push(connection),
                 None => ungrouped.push(connection),
             }
         }
@@ -1349,6 +1359,41 @@ remembered = 2026-10-03
                 (None, vec!["lab", "orphan"]),
             ]
         );
+    }
+
+    #[test]
+    fn repeated_group_ids_use_the_first_group_in_display_order() {
+        let mut snapshot = Snapshot {
+            groups: vec![group("g_same", "West"), group("g_same", "East")],
+            connections: vec![
+                connection("n_b", "DC", None, Some("g_same")),
+                connection("n_missing", "Lab", None, Some("g_missing")),
+                connection("n_a", "dc", None, Some("g_same")),
+                connection("n_none", "Lab", None, None),
+            ],
+            ..Snapshot::default()
+        };
+        for extra in [0, 32] {
+            for i in 0..extra {
+                let id = format!("g_{i}");
+                snapshot.groups.push(group(&id, "Zone"));
+                snapshot
+                    .connections
+                    .push(connection(&format!("n_{i}"), "PC", None, Some(&id)));
+            }
+            for (sort, first) in [(SidebarSort::Alphabetical, "East"), (SidebarSort::Custom, "West")] {
+                snapshot.settings.sidebar_sort = sort;
+                let sections = snapshot.sections();
+                let c = &snapshot.connections;
+                assert_eq!(sections.len(), 3 + extra);
+                assert_eq!(sections[0].group.unwrap().name, first);
+                assert_eq!(sections[0].connections, [&c[0], &c[2]]);
+                assert!(sections[1].connections.is_empty());
+                let ungrouped = sections.last().unwrap();
+                assert_eq!(ungrouped.group, None);
+                assert_eq!(ungrouped.connections, [&c[1], &c[3]]);
+            }
+        }
     }
 
     #[test]
