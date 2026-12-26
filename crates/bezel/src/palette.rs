@@ -2,6 +2,8 @@
 //! Manage, and what Return, ⌘Return and ⌥Return do with the selection. With no Tab open the
 //! Main window's panel shows the same search field inline.
 
+use std::collections::HashMap;
+
 use bezel_core::address::Address;
 use bezel_core::library::{ConnectionId, Snapshot};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
@@ -120,10 +122,23 @@ pub fn rows(query: &str, sessions: &[Session], library: Option<&Snapshot>) -> Ve
         .map(|l| l.connections.iter().filter(|c| hit(&[&c.name, &c.host])).collect())
         .unwrap_or_default();
     saved.sort_by_cached_key(|c| c.name.to_lowercase());
+    // A single match or Credential needs at most one pass without an index.
+    let names = library.filter(|l| saved.len() > 1 && l.credentials.len() > 1).map(|l| {
+        let mut names = HashMap::with_capacity(l.credentials.len());
+        for credential in &l.credentials {
+            // Snapshot::credential returns the first duplicate in a hand-edited Library.
+            names.entry(&credential.id).or_insert(credential.name.as_str());
+        }
+        names
+    });
     for connection in &saved {
-        let credential = library
-            .and_then(|l| l.credential_of(connection))
-            .map_or("Ask each time", |c| c.name.as_str());
+        let credential = match &names {
+            Some(names) => connection.credential.as_ref().and_then(|id| names.get(id).copied()),
+            None => library
+                .and_then(|l| l.credential_of(connection))
+                .map(|c| c.name.as_str()),
+        }
+        .unwrap_or("Ask each time");
         rows.push(Row {
             section: Section::Saved,
             item: Item::Saved(connection.id.clone()),
@@ -601,6 +616,20 @@ mod tests {
                 (Section::Manage, "Settings…"),
             ]
         );
+    }
+
+    #[test]
+    fn saved_rows_use_the_first_credential_and_ask_for_missing_or_unassigned_ones() {
+        let mut library = library();
+        library.credentials.push(Credential {
+            name: "Duplicate".into(),
+            ..library.credentials[0].clone()
+        });
+        library.connections[1].credential = Some("c_missing".into());
+        let all = rows("", &[], Some(&library));
+        assert_eq!(all[0].detail, "dc01.corp.lan · Domain admin");
+        assert_eq!(all[1].detail, "dc02.corp.lan · Ask each time");
+        assert_eq!(all[2].detail, "fs01.corp.lan · Ask each time");
     }
 
     #[test]
