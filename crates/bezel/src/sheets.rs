@@ -199,6 +199,41 @@ fn group(form: &GroupForm, k: &Kit, layer: &mut Vec<El>) {
     .build(k, layer);
 }
 
+fn credential_usage<'a>(snapshot: &'a Snapshot, query: &str) -> Vec<(&'a Credential, usize)> {
+    let mut rows: Vec<_> = snapshot
+        .credentials
+        .iter()
+        .filter(|credential| {
+            query.is_empty()
+                || credential.name.to_lowercase().contains(query)
+                || credential.username.to_lowercase().contains(query)
+        })
+        .map(|credential| (credential, 0))
+        .collect();
+
+    // Only the selected Credential needs the sorted Connections from used_by.
+    match rows.as_mut_slice() {
+        [] => {}
+        [(credential, count)] => {
+            *count = snapshot
+                .connections
+                .iter()
+                .filter(|c| c.credential.as_ref() == Some(&credential.id))
+                .count();
+        }
+        _ => {
+            let mut counts = std::collections::HashMap::with_capacity(rows.len());
+            for id in snapshot.connections.iter().filter_map(|c| c.credential.as_ref()) {
+                *counts.entry(id).or_insert(0) += 1;
+            }
+            for (credential, count) in &mut rows {
+                *count = counts.get(&credential.id).copied().unwrap_or_default();
+            }
+        }
+    }
+    rows
+}
+
 /// The searchable list of Credentials beside the selected one's name, username, password and
 /// the Connections using it.
 fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Vec<El>) {
@@ -215,29 +250,18 @@ fn credentials(sheet: &Credentials, snapshot: &Snapshot, k: &Kit, layer: &mut Ve
         .key("credentials-search");
     let query = sheet.search.text.trim().to_lowercase();
     let mut rows = col().key("credentials-list").role("list").w_full().gap(2.0);
-    let mut shown = 0;
-    for credential in &snapshot.credentials {
-        let matches = query.is_empty()
-            || credential.name.to_lowercase().contains(&query)
-            || credential.username.to_lowercase().contains(&query);
-        if matches {
-            shown += 1;
-            let selected = matches!(&sheet.selected, Selected::Existing(c) if c.id == credential.id);
-            rows = rows.child(credential_row(
-                credential,
-                snapshot.used_by(&credential.id).len(),
-                selected,
-                k,
-            ));
-        }
-    }
-    if shown == 0 {
+    let usage = credential_usage(snapshot, &query);
+    if usage.is_empty() {
         let message = if snapshot.credentials.is_empty() {
             "No credentials yet"
         } else {
             "No matches"
         };
         rows = rows.child(text(message).font(k.ty.ui).color(k.c.text_faint).px(8.0).py(6.0));
+    }
+    for (credential, count) in usage {
+        let selected = matches!(&sheet.selected, Selected::Existing(c) if c.id == credential.id);
+        rows = rows.child(credential_row(credential, count, selected, k));
     }
     let add = IconButton::new(&icons::PLUS)
         .variant(IconButtonVariant::GhostMuted)
@@ -1005,6 +1029,41 @@ mod tests {
     use time::macros::date;
 
     use super::*;
+
+    #[test]
+    fn counts_connections_for_matching_credentials_in_library_order() {
+        use bezel_core::library::Connection;
+
+        let mut snapshot = Snapshot::default();
+        for (id, name) in [("b", "Admin"), ("a", "Local"), ("c", "Admin backup")] {
+            snapshot.credentials.push(Credential {
+                id: id.into(),
+                name: name.into(),
+                username: format!("User{id}"),
+                password_updated: None,
+            });
+        }
+        for (i, id) in [Some("a"), None, Some("b"), Some("unknown"), Some("b")]
+            .into_iter()
+            .enumerate()
+        {
+            snapshot.connections.push(Connection {
+                id: format!("n_{i}").as_str().into(),
+                name: format!("PC {i}"),
+                host: format!("pc{i}"),
+                port: 3389,
+                credential: id.map(Into::into),
+                group: None,
+            });
+        }
+        let [b, a, c] = snapshot.credentials.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(credential_usage(&snapshot, ""), [(b, 2), (a, 1), (c, 0)]);
+        assert_eq!(credential_usage(&snapshot, "admin"), [(b, 2), (c, 0)]);
+        assert_eq!(credential_usage(&snapshot, "usera"), [(a, 1)]);
+        assert!(credential_usage(&snapshot, "missing").is_empty());
+    }
 
     #[test]
     fn says_how_long_ago_the_password_changed() {
