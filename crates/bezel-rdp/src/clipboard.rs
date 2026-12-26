@@ -170,7 +170,16 @@ impl CliprdrBackend for Backend {
         let text = lock(&self.shared).text.clone();
         let response = match text {
             Some(text) if request.format == ClipboardFormatId::CF_UNICODETEXT => {
-                FormatDataResponse::new_unicode_string(&text)
+                // IronRDP's new_unicode_string allocates per UTF-16 unit on the Session thread.
+                // One unit per UTF-8 byte plus the terminator covers even all-ASCII text.
+                let mut units = Vec::with_capacity(text.len() + 1);
+                if text.is_ascii() {
+                    units.extend(text.bytes().map(|byte| [byte, 0]));
+                } else {
+                    units.extend(text.encode_utf16().map(u16::to_le_bytes));
+                }
+                units.push([0, 0]);
+                FormatDataResponse::new_data(units.into_flattened())
             }
             _ => FormatDataResponse::new_error(),
         };
@@ -237,6 +246,46 @@ mod tests {
             }
             _ => Sent::Other,
         }
+    }
+
+    #[test]
+    fn paste_responses_match_ironrdp_byte_for_byte() {
+        let clipboard = Clipboard::new(Arc::new(|_| unreachable!()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut backend = clipboard
+            .factory(Arc::new(move |message| {
+                if let ClipboardMessage::SendFormatData(response) = message {
+                    tx.send(response).unwrap();
+                }
+            }))
+            .build_cliprdr_backend();
+        backend.on_request_format_list();
+        backend.on_ready();
+        let mut request = |format| {
+            backend.on_format_data_request(FormatDataRequest { format });
+            rx.try_recv().unwrap()
+        };
+
+        let unicode = ClipboardFormatId::CF_UNICODETEXT;
+        assert_eq!(request(unicode), FormatDataResponse::new_error());
+        for text in [
+            "",
+            "ASCII",
+            "a\rb\nc\r\n",
+            "a\0b",
+            "a\0",
+            "é界",
+            "a\u{1d11e}b",
+            "é\0界\0",
+        ] {
+            clipboard.set(Some(text.into()));
+            assert_eq!(
+                request(unicode),
+                FormatDataResponse::new_unicode_string(text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(request(ClipboardFormatId::CF_TEXT), FormatDataResponse::new_error());
     }
 
     #[test]
